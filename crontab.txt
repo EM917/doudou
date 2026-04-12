@@ -1,0 +1,18 @@
+# Doudou cron schedule (production VPS, all times in UTC)
+
+# === root crontab ===
+# Daily restart at 11:00 UTC
+0 11 * * * /home/doudu/restart_claude.sh >> /home/doudu/doudou-data/cron.log 2>&1
+
+# === doudu user crontab ===
+# Reminder check, every minute
+* * * * * /home/doudu/doudou-data/check_reminders.sh >> /home/doudu/doudou-data/cron.log 2>&1
+
+# Daily morning summary at 15:00 UTC (07:00 PT)
+0 15 * * * /home/doudu/doudou-data/daily_summary.sh  >> /home/doudu/doudou-data/cron.log 2>&1
+
+# Daily evening summary at 04:00 UTC (20:00 PT prev day)
+0 4 * * *  /home/doudu/doudou-data/evening_summary.sh >> /home/doudu/doudou-data/cron.log 2>&1
+
+# Auto-start on reboot
+@reboot sleep 10 && /home/doudu/start-doudu.sh >> /home/doudu/doudou-data/cron.log 2>&1
