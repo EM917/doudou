@@ -1,95 +1,107 @@
 # Doudou
 
-A personal AI assistant I use every day. Telegram is the interface,
-Claude is the brain, a 1 vCPU / 2 GB Ubuntu droplet keeps it alive.
+Production artifacts from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and have been running daily since late 2025.
 
-I built Doudou because every off-the-shelf AI app I tried was
-stateless — none of them actually knew who I was, what I was working
-on this week, or what I'd asked yesterday. I wanted one that did.
+**Live case study:** [em917.github.io/doudou.html](https://em917.github.io/doudou.html)
 
-This repo is the **configuration and design**, not a copy-paste
-template. The point is to show the choices and trade-offs, not to
-hand out infrastructure.
+---
 
-## What it does
+## What this repo is
 
-Five small utilities I actually use:
+This is not application source code. Doudou itself runs on top of the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) with the official [Telegram plugin](https://github.com/anthropics/claude-plugins) — there is no custom binary to publish. What this repo contains is the **operational scaffolding** that makes it survive unattended on a $12/month VPS:
 
-- **Reminders** — deadline-based ("remind me 2 days before the COGS 127 deadline") and quick ones ("ping me in 30 minutes")
-- **Daily reports** — morning briefing of what's coming, evening recap of what got done
-- **Todo list** — natural-language add / list / complete
-- **Expense tracking** — log spend in plain English
-- **Countdowns** — for ongoing things I want to keep an eye on
+- `healthcheck.sh` — every 5 minutes, detects a dead tmux session / Claude process / Telegram plugin, triggers `restart_claude.sh`
+- `restart_claude.sh` — clean-kills the stack and relaunches Claude with the Telegram plugin in a fresh tmux session
+- `crontab.example` — the two cron entries that tie it all together
+- `CLAUDE.md.example` — a stripped skeleton of the system prompt (the real one contains personal context and is not committed)
 
-Plus a **self-iteration mechanism**: Doudou can propose changes to
-its own behavior, and after I confirm them, it rewrites the relevant
-section of `CLAUDE.md`. The bot evolves through conversation, not
-just through redeploys.
-
-## Stack
+## Architecture
 
 ```
-┌──────┐    ┌──────────┐    ┌──────────────────┐    ┌──────────┐
-│ YOU  │───>│ TELEGRAM │───>│ DOUDOU (VPS)     │───>│ CLAUDE   │
-└──────┘    └──────────┘    │ tmux + cron      │    └──────────┘
-                            │ CLAUDE.md config │
-                            └──────────────────┘
+┌─────────────────────────────────────────────────────┐
+│  DigitalOcean Ubuntu droplet ($12/month)            │
+│                                                     │
+│  ┌───────────────────────────────────────────────┐  │
+│  │  tmux session "doudu"                         │  │
+│  │    └── claude (as user 'doudu')               │  │
+│  │         └── bun / telegram plugin             │  │
+│  └───────────────────────────────────────────────┘  │
+│                    ▲                                │
+│                    │ restarts if dead               │
+│  ┌─────────────────┴──────────────────────────────┐ │
+│  │  cron (root):                                  │ │
+│  │    */5 * * * *  healthcheck.sh   (self-heal)   │ │
+│  │    0 11 * * *   restart_claude.sh (daily)      │ │
+│  └────────────────────────────────────────────────┘ │
+│                                                     │
+│  /home/doudu/CLAUDE.md — owned by root, chmod 444   │
+│    (Doudou can READ its system prompt, not WRITE)   │
+└─────────────────────────────────────────────────────┘
 ```
 
-- **Brain**: Claude, via the Anthropic API, routed through Claude
-  Code with the official Telegram channel plugin
-- **Interface**: Telegram (private chat between me and the bot)
-- **Host**: DigitalOcean Ubuntu droplet · 1 vCPU · 2 GB RAM
-- **Persistence**: a long-lived `tmux` session so the process
-  survives SSH disconnects
-- **Recovery**: a root cron job runs `restart_claude.sh` daily, in
-  case the session dies overnight
+Two layers keep the system running without attention:
 
-## How it stays alive
+1. **Preventive** — daily 4am PDT restart clears Claude's context window before it overflows (Doudou web-searches aggressively; a 24h session balloons past 200K tokens).
+2. **Reactive** — every 5 minutes, `healthcheck.sh` verifies tmux + `claude` + `bun` processes are alive. Any one missing → `restart_claude.sh` fires. Observed recovery: ~10 seconds.
 
-The hardest lesson: production AI systems fail silently.
+## Security
 
-Doudou kept dying overnight from context-window overflow — no error,
-no log, just a bot that stopped replying. The fix wasn't elegant.
-It was a `tmux` session for persistence and a `cron` job for
-auto-restart. Boring infrastructure, but it's the difference between
-a demo and something I rely on every morning.
+The system prompt (`CLAUDE.md`) lives at `/home/doudu/CLAUDE.md` with:
 
-## What's in this repo
+```bash
+chown root:root /home/doudu/CLAUDE.md
+chmod 444 /home/doudu/CLAUDE.md
+```
 
-- `CLAUDE.md` — the system prompt and behavior config (personal data
-  redacted, no API keys)
-- `restart_claude.sh` — the recovery script invoked by cron
-- `crontab.txt` — the cron schedule
-- `start-doudou.sh` — initial launch script
+Doudou runs as unprivileged user `doudu`. It can read its own instructions but **cannot write them**. This matters because Doudou has `web_search` enabled — a malicious news article could otherwise instruct it to rewrite `CLAUDE.md`. The OS stops that attack before it becomes a question of model behavior.
 
-## What's NOT in this repo (and why)
+Self-iteration ("evolve" — Doudou proposes config changes, I apply them) still works. It just routes through a human manually editing the file as root.
 
-- API keys, bot tokens, `.env` files — secrets stay on the server
-- My actual reminders, todos, expenses, summaries — that's my data
-- `.claude.json` and `~/.claude/` — implementation details tied to
-  my account, contains OAuth tokens
+## Setup (for your own server)
 
-If you want to build something similar, the value here is the
-**shape** of the system, not the code. Pick up Claude Code, install
-the Telegram channel, write your own `CLAUDE.md`, put it on a cheap
-VPS. That's all this is.
+Assumes an Ubuntu droplet with `tmux`, `bun`, and the Claude Code CLI installed.
 
-## What I learned shipping this
+```bash
+# 1. Create the service user
+sudo useradd -m -s /bin/bash doudu
 
-- **Silent failure is the enemy.** Crash recovery isn't optional for
-  anything you actually rely on.
-- **Self-iteration > redeploys.** Letting the bot edit its own config
-  (with my approval) made it improve faster than any release cycle
-  I could maintain alone.
-- **A 2 GB droplet is plenty.** The hard part isn't compute; it's
-  staying running.
+# 2. Install Telegram plugin as that user (follow prompts)
+sudo -u doudu claude
+
+# 3. Write your system prompt
+sudo cp CLAUDE.md.example /home/doudu/CLAUDE.md
+# edit it with your personal context, then lock:
+sudo chown root:root /home/doudu/CLAUDE.md
+sudo chmod 444 /home/doudu/CLAUDE.md
+
+# 4. Install scripts
+sudo cp restart_claude.sh healthcheck.sh /home/doudu/
+sudo chmod +x /home/doudu/restart_claude.sh /home/doudu/healthcheck.sh
+sudo mkdir -p /home/doudu/doudu-data
+sudo chown doudu:doudu /home/doudu/doudu-data
+
+# 5. Install cron (root crontab)
+sudo crontab -e
+# paste the two lines from crontab.example
+
+# 6. Start it
+sudo /home/doudu/restart_claude.sh
+```
 
 ## Status
 
-Live since August 2025. Maintained by me, alone. Not accepting
-contributions — this is a personal product, not an open-source
-project. The repo is public so you can see how I think about
-shipping AI tools, not so you can fork it.
+Running daily since March 2026 on 1 vCPU / 2 GB. Recovers from crashes unattended. Known remaining failure mode: if Claude's Anthropic OAuth token expires, no script can log it back in — that requires a human `/login`.
 
-— [YiLong (Elon) Mei](https://github.com/EM917)
+## Roadmap
+
+Hacks the current architecture works around that a v2 would solve cleanly:
+
+- **Drop the CLI for the Anthropic Python SDK** — replaces tmux + simulated keystrokes with a proper daemon (systemd or Docker)
+- **Separate state layers** — short-term conversation / long-term structured data (SQLite) / retrieval memory (vector DB + RAG), instead of concatenating everything into one Markdown file
+- **Sandbox `web_search`** — allowlist trusted sources to shrink the prompt-injection surface
+
+I'm deliberately holding off on the v2 rewrite. The current system runs every day and the ugliness is survivable. Every refactor is a new bug opportunity, and a working system with 100+ days of uptime earns patience.
+
+---
+
+MIT License. Bring your own Claude subscription.

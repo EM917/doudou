@@ -1,20 +1,25 @@
 #!/bin/bash
+# 干净重启 Doudou — 由 cron 每日凌晨 4am PDT (11am UTC) 调用，或 healthcheck 触发
+
 export HOME=/root
 export TERM=xterm-256color
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
 
 echo "[$(date)] Restarting Claude..."
 
+# 杀掉 doudu 用户下的 claude 和 bun 进程
 pkill -u doudu claude 2>/dev/null
 pkill -u doudu bun 2>/dev/null
 sleep 5
 
-tmux kill-session -t doudou 2>/dev/null
+# 杀掉 tmux session
+tmux kill-session -t doudu 2>/dev/null
 sleep 2
 
-tmux new-session -d -s doudou
-tmux send-keys -t doudou "su - doudu" Enter
+# 新建 tmux session，以 doudu 用户启动 claude + telegram 插件
+tmux new-session -d -s doudu
+tmux send-keys -t doudu "su - doudu" Enter
 sleep 3
-tmux send-keys -t doudou "claude --channels plugin:telegram@claude-plugins-official --dangerously-skip-permissions" Enter
+tmux send-keys -t doudu "claude --channels plugin:telegram@claude-plugins-official --dangerously-skip-permissions" Enter
 
 echo "[$(date)] Restart complete"

@@ -1,0 +1,6 @@
+﻿# Never commit real secrets or personal context
+CLAUDE.md
+*.log
+*-data/
+.env
+*.key
