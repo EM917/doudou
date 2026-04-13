@@ -57,6 +57,12 @@ Doudou runs as unprivileged user `doudu`. It can read its own instructions but *
 
 Self-iteration ("evolve" — Doudou proposes config changes, I apply them) still works. It just routes through a human manually editing the file as root.
 
+## Operational hardening
+
+Small pieces of infrastructure that aren't flashy but keep the system from dying silently:
+
+- **Log rotation** via `/etc/logrotate.d/doudou` — `healthcheck.log` and `cron.log` rotate daily, keep 7 days compressed. Without this, a runaway restart loop could fill the droplet's disk overnight. Config uses `su doudu doudu` so logrotate drops to the unprivileged user before touching files it owns, satisfying the "insecure parent directory" safety check.
+
 ## Setup (for your own server)
 
 Assumes an Ubuntu droplet with `tmux`, `bun`, and the Claude Code CLI installed.
@@ -84,7 +90,21 @@ sudo chown doudu:doudu /home/doudu/doudu-data
 sudo crontab -e
 # paste the two lines from crontab.example
 
-# 6. Start it
+# 6. Configure log rotation
+sudo tee /etc/logrotate.d/doudou > /dev/null <<'LOGROTATE'
+/home/doudu/doudu-data/*.log {
+    su doudu doudu
+    daily
+    missingok
+    rotate 7
+    compress
+    delaycompress
+    notifempty
+    create 0640 doudu doudu
+}
+LOGROTATE
+
+# 7. Start it
 sudo /home/doudu/restart_claude.sh
 ```
 
@@ -96,9 +116,11 @@ Running daily since March 2026 on 1 vCPU / 2 GB. Recovers from crashes unattende
 
 Hacks the current architecture works around that a v2 would solve cleanly:
 
-- **Drop the CLI for the Anthropic Python SDK** — replaces tmux + simulated keystrokes with a proper daemon (systemd or Docker)
-- **Separate state layers** — short-term conversation / long-term structured data (SQLite) / retrieval memory (vector DB + RAG), instead of concatenating everything into one Markdown file
-- **Sandbox `web_search`** — allowlist trusted sources to shrink the prompt-injection surface
+- **Drop the CLI for the Anthropic Python SDK** — replaces tmux + simulated keystrokes with a proper daemon (systemd or Docker). Also eliminates the `sleep 3` race in `restart_claude.sh` where shell-init time can exceed the hardcoded wait under CPU pressure.
+- **Separate state layers** — short-term conversation / long-term structured data (SQLite) / retrieval memory (vector DB + RAG), instead of concatenating everything into one Markdown file.
+- **Sandbox `web_search`** — allowlist trusted sources to shrink the prompt-injection surface.
+- **Tighten the permission model beyond `CLAUDE.md`** — `--dangerously-skip-permissions` currently lets Claude read and write anywhere under `/home/doudu/`. That's fine today because nothing persistent lives there besides rotating logs. Once long-term state moves to SQLite + a vector store, those files need the same chmod-444 treatment (or structured read-only paths) that the system prompt has. The trust boundary should shrink as persistent data grows, not the other way around.
+- **Liveness vs. readiness health checks** — `pgrep` proves the process is alive, not that it's still responding. In v2, each successful Telegram reply would `touch` a heartbeat file, and healthcheck would trip on stale timestamps rather than missing PIDs.
 
 I'm deliberately holding off on the v2 rewrite. The current system runs every day and the ugliness is survivable. Every refactor is a new bug opportunity, and a working system with 100+ days of uptime earns patience.
 
