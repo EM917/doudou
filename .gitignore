@@ -1,4 +1,4 @@
-﻿# Never commit real secrets or personal context
+# Never commit real secrets or personal context
 CLAUDE.md
 *.log
 *-data/

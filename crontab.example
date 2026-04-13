@@ -1,5 +1,5 @@
 # Install with: sudo crontab -e
-# Both entries run as root (needed for tmux new-session + pkill cross-user)
+# Both entries run as root (needed for pkill cross-user + sudo -u doudu)
 
 # 每日 4am PDT (11am UTC) 预防性重启 — 清除 Claude context window 避免累积溢出
 0 11 * * * /home/doudu/restart_claude.sh >> /home/doudu/doudu-data/cron.log 2>&1

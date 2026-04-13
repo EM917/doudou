@@ -1,6 +1,6 @@
 # Doudou
 
-Production artifacts from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and have been running daily since late 2025.
+Production artifacts from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and have been running daily since December 2025.
 
 **Live case study:** [em917.github.io/doudou.html](https://em917.github.io/doudou.html)
 
@@ -41,7 +41,7 @@ This is not application source code. Doudou itself runs on top of the [Claude Co
 
 Two layers keep the system running without attention:
 
-1. **Preventive** — daily 4am PDT restart clears Claude's context window before it overflows (Doudou web-searches aggressively; a 24h session balloons past 200K tokens).
+1. **Preventive** — daily ~4am Pacific restart clears Claude's context window before it overflows (Doudou web-searches aggressively; a 24h session balloons past 200K tokens).
 2. **Reactive** — every 5 minutes, `healthcheck.sh` verifies tmux + `claude` + `bun` processes are alive. Any one missing → `restart_claude.sh` fires. Observed recovery: ~10 seconds.
 
 ## Security
@@ -110,7 +110,7 @@ sudo /home/doudu/restart_claude.sh
 
 ## Status
 
-Running daily since March 2026 on 1 vCPU / 2 GB. Recovers from crashes unattended. Known remaining failure mode: if Claude's Anthropic OAuth token expires, no script can log it back in — that requires a human `/login`.
+Running daily since December 2025 on 1 vCPU / 2 GB. Recovers from crashes unattended. Known remaining failure mode: if Claude's Anthropic OAuth token expires, no script can log it back in — that requires a human `/login`.
 
 ## Roadmap
 

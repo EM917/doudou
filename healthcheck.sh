@@ -9,22 +9,22 @@ TS=$(date '+%Y-%m-%d %H:%M:%S')
 
 # 检查 1: tmux session
 if ! tmux has-session -t doudu 2>/dev/null; then
-    echo "[$TS] tmux session missing — restarting" >> $LOG
-    /home/doudu/restart_claude.sh >> $LOG 2>&1
+    echo "[$TS] tmux session missing — restarting" >> "$LOG"
+    /home/doudu/restart_claude.sh >> "$LOG" 2>&1
     exit 0
 fi
 
 # 检查 2: doudu 用户下的 claude 进程 (-x 精确匹配进程名)
 if ! pgrep -u doudu -x claude > /dev/null; then
-    echo "[$TS] claude process dead — restarting" >> $LOG
-    /home/doudu/restart_claude.sh >> $LOG 2>&1
+    echo "[$TS] claude process dead — restarting" >> "$LOG"
+    /home/doudu/restart_claude.sh >> "$LOG" 2>&1
     exit 0
 fi
 
 # 检查 3: doudu 用户下的 bun 进程 (telegram plugin)
 if ! pgrep -u doudu -x bun > /dev/null; then
-    echo "[$TS] bun/telegram plugin dead — restarting" >> $LOG
-    /home/doudu/restart_claude.sh >> $LOG 2>&1
+    echo "[$TS] bun/telegram plugin dead — restarting" >> "$LOG"
+    /home/doudu/restart_claude.sh >> "$LOG" 2>&1
     exit 0
 fi
 
