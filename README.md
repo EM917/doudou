@@ -2,7 +2,7 @@
 
 Production artifacts from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and have been running daily since December 2025.
 
-**Live case study:** [em917.github.io/doudou.html](https://em917.github.io/doudou.html)
+**Live case study:** [em917.github.io](https://em917.github.io/#work)
 
 ---
 
