@@ -1,6 +1,6 @@
 # Doudou
 
-Production artifacts from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and have been running daily since December 2025.
+Production artifacts from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and have been running daily.
 
 **Live case study:** [em917.github.io](https://em917.github.io/#work)
 
@@ -110,7 +110,7 @@ sudo /home/doudu/restart_claude.sh
 
 ## Status
 
-Running daily since December 2025 on 1 vCPU / 2 GB. Recovers from crashes unattended. Known remaining failure mode: if Claude's Anthropic OAuth token expires, no script can log it back in — that requires a human `/login`.
+Running daily on 1 vCPU / 2 GB. Recovers from crashes unattended. Known remaining failure mode: if Claude's Anthropic OAuth token expires, no script can log it back in — that requires a human `/login`.
 
 ## Roadmap
 
@@ -122,7 +122,7 @@ Hacks the current architecture works around that a v2 would solve cleanly:
 - **Tighten the permission model beyond `CLAUDE.md`** — `--dangerously-skip-permissions` currently lets Claude read and write anywhere under `/home/doudu/`. That's fine today because nothing persistent lives there besides rotating logs. Once long-term state moves to SQLite + a vector store, those files need the same chmod-444 treatment (or structured read-only paths) that the system prompt has. The trust boundary should shrink as persistent data grows, not the other way around.
 - **Liveness vs. readiness health checks** — `pgrep` proves the process is alive, not that it's still responding. In v2, each successful Telegram reply would `touch` a heartbeat file, and healthcheck would trip on stale timestamps rather than missing PIDs.
 
-I'm deliberately holding off on the v2 rewrite. The current system runs every day and the ugliness is survivable. Every refactor is a new bug opportunity, and a working system with 100+ days of uptime earns patience.
+I'm deliberately holding off on the v2 rewrite. The current system runs every day and the ugliness is survivable. Every refactor is a new bug opportunity, and a working system earns patience.
 
 ---
 
