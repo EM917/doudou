@@ -1,8 +1,11 @@
 # Install with: sudo crontab -e
 # Both entries run as root (needed for pkill cross-user + sudo -u doudu)
+# 脚本和日志都必须放在 doudu 不可写的位置: root 执行或写入 doudu 能替换的文件 = doudu 拿到 root。
+# 先建日志目录, 否则 cron 打不开重定向的文件, 两条任务都不会执行:
+#   sudo install -d -m 0750 -o root -g adm /var/log/doudou
 
-# 每日 4am PDT (11am UTC) 预防性重启 — 清除 Claude context window 避免累积溢出
-0 11 * * * /home/doudu/restart_claude.sh >> /home/doudu/doudu-data/cron.log 2>&1
+# 每日 11:00 (系统时区, droplet 默认 UTC; 即 PST 03:00 / PDT 04:00) 预防性重启 — 清除 Claude context window 避免累积溢出
+0 11 * * * /usr/local/sbin/restart_claude.sh >> /var/log/doudou/cron.log 2>&1
 
 # 每 5 分钟健康检查 — 检测崩溃并自动恢复
-*/5 * * * * /home/doudu/healthcheck.sh
+*/5 * * * * /usr/local/sbin/healthcheck.sh >> /var/log/doudou/healthcheck.log 2>&1

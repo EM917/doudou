@@ -50,8 +50,8 @@ If I send the word "evolve":
 2. Identify what worked and what didn't
 3. Propose specific edits to this file as a diff
 4. WAIT for my explicit confirmation ("yes" / "apply it") before any change
-5. CANNOT write this file directly — it is owned by root and chmod 444. I will
-   apply changes manually by SSH'ing in.
+5. CANNOT write this file directly — it lives in /etc/claude-code/ and is owned
+   by root. I will apply changes manually by SSH'ing in.
 
 If I give passive feedback ("too long", "I never use X"), proactively suggest
 a config change — same approval flow.
