@@ -1,0 +1,216 @@
+# Doudou
+
+Run an agent on your own machine from your phone. No file is changed and no command runs until you approve the exact call.
+
+You pick the model and set what each tool may do. Every step is written down on your computer, where you can look at it, export it or erase it.
+
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers, not yet with a real bot or a real model. The container setup has not run anywhere yet; it is waiting for CI.
+
+## Why
+
+You are out, and something on your computer needs doing: find a line in your notes, tick off a task, run a script. An agent could do it. But then you have to choose what to give up. Either your files go to someone else's cloud, or an agent runs on your machine and you find out later what it did.
+
+Doudou is for people who want neither. It runs on a machine you control and talks to you through a Telegram bot that you create. Before it changes a file or runs a command, your phone shows you the exact call and waits.
+
+I started Doudou for a smaller reason: every AI app I tried forgot me. None of them knew who I was, what I was working on that week, or what I had asked the day before. That goal is still here in a plain form. Write a file called `ABOUT.md` in the workspace folder, and Doudou is told to read it at the start of each conversation. It is your file, so you can change or delete it at any time.
+
+v1 ran Claude Code with permission prompts turned off, so nothing asked me before it acted. v2 is a rewrite around that question.
+
+## What you see on the phone
+
+You send "I called the bank. Tick it off and count the lines." Reading `today.md` does not ask, by default. Changing it does:
+
+```
+#2 Approve this call?
+Tool: write_file
+Model: ollama/qwen3.5:9b at 127.0.0.1
+Digest: e23f5b44ce17
+No answer in 300 seconds means no.
+
+path: "today.md"
+writes to: "today.md" (file exists)
+
+--- now
++++ after
+@@ -1,4 +1,4 @@
+ # Today
+-- [ ] call the bank
++- [x] call the bank
+ - [ ] buy milk
+
+(end)
+
+        [ Approve ]   [ Deny ]
+```
+
+You tap Approve, and the file is written. Then a card asks for `wc -l today.md`. You tap Deny:
+
+```
+#3 denied by the owner. Nothing ran.
+```
+
+Both texts come from a run against the stand-in servers in `tests/`.
+
+| Command | What it does |
+|---|---|
+| `/start` | begins a new conversation |
+| `/stop` | cancels the current task and denies anything pending |
+| `/log`, `/log 12` | shows the last tool calls, or one in full |
+| `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
+| `/model`, `/model 2` | shows the models you trust, or switches |
+| `/tools`, `/tools read_file ask` | shows what each tool may do, or makes one stricter |
+| `/export` | writes your records to a folder on the computer |
+| `/delete` | erases your records, after you confirm |
+
+## Four promises
+
+Each one has tests behind it, and a way to check it by hand.
+
+### User control
+
+**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
+
+You also set each tool in `config.toml`:
+
+| Tool | Settings | Default |
+|---|---|---|
+| read a file | `log`, `ask`, `off` | `log`: runs without asking, and is logged |
+| write a file | `ask`, `off` | `ask` |
+| run a command | `ask`, `off` | `ask` |
+
+The phone can make a tool stricter, never looser. To loosen one you have to be at the computer: edit `config.toml`, delete `data/phone.json` and restart. So someone who gets into your Telegram account cannot switch the questions off.
+
+**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`.
+
+**Limit.** Reads do not ask by default, and what is read goes to the model you chose. An approved command can do anything that the runner's user can do, so read the card before you tap.
+
+### Transparency
+
+**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request to a model is recorded before it leaves, with the model's name and the address it went to.
+
+**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The tests compare the record with what the stand-in model server received, request by request. Tests: `tests/test_log.py`, `tests/test_records.py`.
+
+**Limit.** You cannot see what a model provider does with a request after it arrives.
+
+### Data ownership
+
+**Promise.** The log and the record of requests are kept in `data/` on your machine and nowhere else. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after a second tap.
+
+**Check it.** Run `/export` and open the files in `data/exports/`. Run `/delete`, then search the `data/` folder for something you said. Tests: `tests/test_records.py`.
+
+**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. The model's last reply in a conversation is not in the records, because it was never part of a later request; you have it in Telegram.
+
+### Privacy
+
+**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so nothing you said to a local model is passed on to a cloud one.
+
+**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. Tests: `tests/test_choices.py`.
+
+**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files.
+
+## Who sees what
+
+| | Telegram | A cloud model's provider | Your machine |
+|---|---|---|---|
+| Your messages and the replies | yes | yes | yes |
+| File contents | when a card, a reply, `/log 12` or `/sent 12` shows them | when the agent reads the file | yes |
+| Commands and file changes | yes, on the card | yes, the model wrote them | yes |
+| Command output | when a reply or `/log 12` shows it | yes | yes |
+| The log and the record of requests | what `/log` and `/sent` show | no | yes |
+| Bot token | yes, it is their token | no | the daemon, not the runner |
+| API key | no | yes, it is their key | the daemon, not the runner |
+
+With an `ollama/...` model, the middle column is empty: requests go to Ollama on your machine. Telegram keeps cloud chats on its servers. For the Claude API, see [how long Anthropic keeps data](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
+
+## How it is built
+
+```
+phone, Telegram
+      |
+      v
++-- your machine ---------------------------------------------+
+|  daemon: secrets, records, approvals                        | ---> the model you chose
+|      |  passes on the approved bytes and nothing else       |      (Claude, or Ollama here)
+|      v                                                      |
+|  runner: the workspace folder; no secrets, and no network   |
+|          when it runs in its container                      |
++-------------------------------------------------------------+
+```
+
+The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop) and `runner.py` (what touches your files).
+
+## Quick start
+
+You need Python 3.11 or newer on macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/).
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token.
+2. Get the code and make your settings:
+
+   ```bash
+   git clone https://github.com/EM917/doudou && cd doudou
+   cp config.example.toml config.toml
+   cp secrets.env.example secrets.env
+   chmod 600 config.toml secrets.env
+   mkdir -p workspace run data
+   ```
+
+3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models in `config.toml`.
+4. Start it, in one of the two ways below.
+5. To find your Telegram user id, set `allowed_user_id = 1`, start Doudou and send your bot a message. The daemon prints `dropped an update from user id ...`. Put that number in `config.toml` and restart.
+
+**With Docker** (recommended, not run yet). The runner gets no network, no secrets and no view of the log.
+
+```bash
+echo "DOUDOU_UID=$(id -u)" > .env
+docker compose up --build
+```
+
+**Without Docker.** Use two terminals, both in the repo folder:
+
+```bash
+python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requirements.txt
+~/.venvs/doudou/bin/python doudou/runner.py workspace run/runner.sock
+```
+
+```bash
+~/.venvs/doudou/bin/python -m doudou.daemon
+```
+
+Run like this, an approved command runs as you, with your network. It can read any file you can, including `secrets.env` and the log. The card is then the one thing in between.
+
+**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
+
+## Tests
+
+```bash
+~/.venvs/doudou/bin/pip install pytest
+~/.venvs/doudou/bin/python -m pytest tests
+```
+
+They run the real daemon and a real runner between a fake Telegram and fake model servers on localhost. `tests/check_containers.sh` checks the container setup and needs Docker.
+
+## Limits
+
+- One owner, one task at a time, text messages. No web search, voice or schedules.
+- The conversation is kept in memory. A restart begins a new one, and so does `/start`.
+- Text in a file or in command output can try to talk the model into something. The gate stops what follows from becoming a change or a command. It does not stop the model from reading more files, unless you set `read_file` to `ask`.
+- Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
+- How well a given local model uses the tools has not been tried.
+- A command is stopped after two minutes.
+
+## Similar projects
+
+Asking for approval on a phone is not new. These do more than Doudou, and may suit you better:
+
+- [OpenClaw](https://github.com/openclaw/openclaw) is a large assistant with many channels and local models. It has [approvals for commands](https://docs.openclaw.ai/tools/exec-approvals), also through Telegram; asking is off by default.
+- [Wirken](https://github.com/gebruder/wirken) logs each tool call in a hash-chained log before it runs, runs shell commands in a container without network, and works with Ollama and many chat apps.
+- [AgentVault](https://github.com/aashish254/agentvault) wraps an agent you already use, such as Claude Code. It has phone approvals, a signed log you can verify and a network proxy.
+- Anthropic's [Telegram plugin for Claude Code](https://code.claude.com/docs/en/channels) sends permission prompts to your phone, and gives you all of Claude Code.
+
+Doudou has fewer features than any of them, and its log is not hash-chained or signed. What it offers instead is size: one person can read all of it, and each promise above names its tests.
+
+## v1
+
+The scripts that kept v1 going are in [`v1/`](v1/), with the issues found in them.
+
+MIT License. See [LICENSE](LICENSE).

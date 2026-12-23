@@ -1,16 +1,16 @@
-# Doudou
+# Doudou v1
 
-> **Status: retired.** Doudou no longer runs, and its droplet has been deleted. The repo stays up as a reference. The fixes under [Security](#security) and [Known issues fixed after retirement](#known-issues-fixed-after-retirement) were made later and have never run on a real server.
+> v1 ran on a small VPS and has been shut down. The droplet has been deleted, and these files stay up as a reference. The fixes under [Security](#security) and [Known issues fixed after the shutdown](#known-issues-fixed-after-the-shutdown) were made later and have never run on a real server. The rewrite is described in the [main README](../README.md).
 
-Ops scripts and config from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and ran daily from December 2025 until I retired it.
+Ops scripts and config from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and ran on a small VPS.
 
 **Live case study:** [em917.github.io](https://em917.github.io/#work)
 
 ---
 
-## What this repo is
+## What is in this folder
 
-This is not application source code. Doudou ran on top of the [Claude Code CLI](https://code.claude.com/docs) with the official [Telegram plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) — there is no custom binary to publish. What this repo contains is the **operational scaffolding** that kept it running unattended on a $12/month VPS:
+This is not application source code. Doudou ran on top of the [Claude Code CLI](https://code.claude.com/docs) with the official [Telegram plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) — there is no custom binary to publish. What this folder contains is the **operational scaffolding** that was meant to keep it running on a $12/month VPS:
 
 - `healthcheck.sh` — every 5 minutes, detects a dead tmux session / Claude process / Telegram plugin, triggers `restart_claude.sh`
 - `restart_claude.sh` — clean-kills the stack and relaunches Claude with the Telegram plugin in a fresh tmux session, one restart at a time
@@ -42,10 +42,10 @@ This is not application source code. Doudou ran on top of the [Claude Code CLI](
 └──────────────────────────────────────────────────────────┘
 ```
 
-Two layers kept the system running without attention:
+Two layers were meant to keep the system running:
 
 1. **Preventive** — a daily restart at 11:00 UTC (03:00 PST / 04:00 PDT) cleared Claude's context window before it overflowed (Doudou searched the web aggressively; a 24h session ballooned past 200K tokens).
-2. **Reactive** — every 5 minutes, `healthcheck.sh` verifies the tmux session + `claude` + `bun` processes are alive. Any one missing → `restart_claude.sh` fires. It skips its checks for 4 minutes after a restart so Claude and the plugin have time to come up. Observed recovery: ~10 seconds.
+2. **Reactive** — every 5 minutes, `healthcheck.sh` verifies the tmux session + `claude` + `bun` processes are alive. Any one missing → `restart_claude.sh` fires. It skips its checks for 4 minutes after a restart so Claude and the plugin have time to come up.
 
 ## Security
 
@@ -125,11 +125,11 @@ sudo crontab -e
 
 ## While it ran
 
-Doudou ran daily on 1 vCPU / 2 GB and recovered from crashes without help. The one failure no script could fix: when Claude's Anthropic OAuth token expired, a human had to run `/login`.
+Doudou ran on 1 vCPU / 2 GB. One failure that no script could fix: when Claude's Anthropic OAuth token expired, a human had to run `/login`.
 
-## Known issues fixed after retirement
+## Known issues fixed after the shutdown
 
-Matt Abate reported the first three after reading the code; the fourth was reported privately. All four were fixed after Doudou was retired:
+Matt Abate reported the first three after reading the code; the fourth was reported privately. All four were fixed after v1 was shut down:
 
 - [#1](https://github.com/EM917/doudou/issues/1) — as committed, `healthcheck.sh` looked for the tmux session as root, on root's tmux socket, while the session lives on `doudu`'s. A box running this copy would fail check 1 every time, restart Claude every 5 minutes and never reach checks 2 and 3. It now checks as `doudu`.
 - [#2](https://github.com/EM917/doudou/issues/2) — the daily restart and the healthcheck both run at 11:00, and nothing stopped two restarts from overlapping, so a second launch command could be typed into the running Claude. `restart_claude.sh` now takes a lock and won't send the launch command unless it created a fresh session, and the healthcheck skips its checks for 4 minutes after a restart.
@@ -138,7 +138,7 @@ Matt Abate reported the first three after reading the code; the fourth was repor
 
 ## Roadmap
 
-What a v2 would have changed:
+What I planned for v2 at the time. What v2 became is in the [main README](../README.md).
 
 - **Drop the CLI for the Anthropic Python SDK** — replaces tmux + simulated keystrokes with a proper daemon (systemd or Docker). Also eliminates the fixed `sleep` in `restart_claude.sh` before the launch command is typed, which shell-init time can exceed under CPU pressure.
 - **Separate state layers** — short-term conversation / long-term structured data (SQLite) / retrieval memory (vector DB + RAG), instead of concatenating everything into one Markdown file.
@@ -146,7 +146,7 @@ What a v2 would have changed:
 - **Tighten the permission model beyond `CLAUDE.md`** — `--dangerously-skip-permissions` lets Claude do anything `doudu` can, including rewriting the user-level files Claude Code loads as instructions (see [Security](#security)). Once long-term state moves to SQLite + a vector store, those files need the same root-owned treatment (or structured read-only paths) that the system prompt has. A root-owned `/etc/claude-code/managed-settings.json` can turn off auto memory (`autoMemoryEnabled`) and non-managed hooks (`allowManagedHooksOnly`), but that only holds if Claude is launched by a root-controlled unit rather than from `doudu`'s shell. The trust boundary should shrink as persistent data grows, not the other way around.
 - **Liveness vs. readiness health checks** — `pgrep` proves the process is alive, not that it's still responding. In v2, each successful Telegram reply would `touch` a heartbeat file, and healthcheck would trip on stale timestamps rather than missing PIDs.
 
-While it ran, I deliberately held off on the v2 rewrite: the system ran every day and the ugliness was survivable. Every refactor is a new bug opportunity, and a working system with 100+ days of uptime earns patience.
+While it ran, I held off on the rewrite: the ugliness was survivable, and every refactor is a new bug opportunity.
 
 ---
 
