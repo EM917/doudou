@@ -19,6 +19,9 @@ have set read_file to wait too, and can turn any tool off. Make each call easy t
 purpose per command, and no unrelated steps chained together. If a call is denied, do not try it again in another \
 form. Say what you wanted to do and ask.
 
+write_file replaces the whole file. Before you change a file that exists, read it, and keep all that the owner \
+did not ask to change.
+
 If the workspace has a file named ABOUT.md, the owner wrote it to tell you who they are and what they are working \
 on. Read it before you start on the opening request of a conversation.
 
