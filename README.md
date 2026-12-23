@@ -10,7 +10,7 @@ You stay in control of your agent and your data. You choose the model (Claude, o
 
 An AI agent can help while you are away from your computer: find a date in your notes, update a list, run a script. For that it needs your files. So it matters who keeps your data and who controls the agent.
 
-Large companies now offer such agents. Many of them run in the company's cloud, as Meta's Muse does. Your data is kept there, and the company decides how much of the agent's work you see.
+Large companies now offer such agents. Many of them run in the cloud, on computers that the company manages, as [Meta's Muse does](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/). Your data is kept there. In the setup that Muse launched with, Meta [says](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) it can still access that data when needed to support, secure or operate the service. Meta also describes [a Confidential VM](https://www.meta.com/help/superintelligence/947796291517569/), where it says it cannot see your conversations and files, with a few exceptions.
 
 Doudou runs on a machine you control. It has fewer features than the big products, but you get:
 
