@@ -76,7 +76,7 @@ Small pieces of infrastructure that aren't flashy but keep the system from dying
 
 ## Setup (for your own server)
 
-Assumes an Ubuntu droplet with `tmux`, `bun`, and the Claude Code CLI installed.
+Assumes an Ubuntu droplet with `tmux`, `bun`, and the Claude Code CLI installed. Run the commands from this folder (`v1/`).
 
 ```bash
 # 1. Create the service user (keep it out of sudo, adm and staff)
