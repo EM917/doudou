@@ -1,153 +1,215 @@
 # Doudou
 
-> **Status: retired.** Doudou no longer runs, and its droplet has been deleted. The repo stays up as a reference. The fixes under [Security](#security) and [Known issues fixed after retirement](#known-issues-fixed-after-retirement) were made later and have never run on a real server.
+Run an agent on your own machine from your phone. No file is changed and no command runs until you approve the exact call.
 
-Ops scripts and config from **Doudou** — a self-hosted Telegram AI assistant I built on top of Claude and ran daily from December 2025 until I retired it.
+You pick the model and set what each tool may do. Every tool call and every request to a model is written down on your computer, where you can look at it, export it or erase it.
 
-**Live case study:** [em917.github.io](https://em917.github.io/#work)
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers, not yet with a real bot or a real model. The container setup has been checked in CI on Linux; a full `docker compose up` has not been run yet.
 
----
+## Why
 
-## What this repo is
+You are out, and something on your computer needs doing: find a line in your notes, tick off a task, run a script. An agent could do it. But then you have to choose what to give up. Either your files go to someone else's cloud, or an agent runs on your machine and you find out later what it did.
 
-This is not application source code. Doudou ran on top of the [Claude Code CLI](https://code.claude.com/docs) with the official [Telegram plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) — there is no custom binary to publish. What this repo contains is the **operational scaffolding** that kept it running unattended on a $12/month VPS:
+Doudou is for people who want neither. With a local model, no AI company sees your files; a cloud model sees the ones the agent reads. It runs on a machine you control and talks to you through a Telegram bot that you create. Before it changes a file or runs a command, your phone shows you the exact call and waits.
 
-- `healthcheck.sh` — every 5 minutes, detects a dead tmux session / Claude process / Telegram plugin, triggers `restart_claude.sh`
-- `restart_claude.sh` — clean-kills the stack and relaunches Claude with the Telegram plugin in a fresh tmux session, one restart at a time
-- `crontab.example` — the two cron entries that tie it all together
-- `CLAUDE.md.example` — a stripped skeleton of the system prompt (the real one contains personal context and is not committed)
+I started Doudou for a smaller reason: every AI app I tried forgot me. None of them knew who I was, what I was working on that week, or what I had asked the day before. That goal is still here in a plain form. Write a file called `ABOUT.md` in the workspace folder, and Doudou is told to read it at the start of each conversation. It is your file, so you can change or delete it at any time.
 
-## Architecture
+v1 ran Claude Code with `--dangerously-skip-permissions`, so nothing asked me before it acted. Its rules were in a `CLAUDE.md` file. Wherever such a file is kept, it is a reminder to the model and not a boundary. The agent could also read its own bot token. So v2 asks before a change or a command runs, and runs it in a separate process that is not given the keys.
+
+## What you see on the phone
+
+You send "I called the bank. Tick it off and count the lines." Reading `today.md` does not ask, by default. Changing it does:
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│  DigitalOcean Ubuntu droplet ($12/month)                 │
-│                                                          │
-│  ┌────────────────────────────────────────────────────┐  │
-│  │  tmux session "doudu" (doudu's own tmux server)    │  │
-│  │    └── claude (as user 'doudu', cwd /home/doudu)   │  │
-│  │         └── bun / telegram plugin                  │  │
-│  └────────────────────────────────────────────────────┘  │
-│                    ▲                                     │
-│                    │ restarts if dead                    │
-│  ┌─────────────────┴──────────────────────────────────┐  │
-│  │  cron (root), scripts in /usr/local/sbin:          │  │
-│  │    */5 * * * *  healthcheck.sh    (self-heal)      │  │
-│  │    0 11 * * *   restart_claude.sh (daily)          │  │
-│  │  logs in /var/log/doudou                           │  │
-│  └────────────────────────────────────────────────────┘  │
-│                                                          │
-│  /etc/claude-code/CLAUDE.md — system prompt, root-owned  │
-│    (Doudou can READ it, not WRITE it)                    │
-└──────────────────────────────────────────────────────────┘
+#2 Approve this call?
+Tool: write_file
+Path: "today.md"
+Writes to: "today.md" (file exists)
+Model: ollama/qwen3.5:9b at 127.0.0.1
+Digest: e23f5b44ce17
+No answer in 300 seconds means no.
+| --- now
+| +++ after
+| @@ -1,4 +1,4 @@
+|  # Today
+| -- [ ] call the bank
+| +- [x] call the bank
+|  - [ ] buy milk
+|  
+(end)
+
+        [ Approve ]   [ Deny ]
 ```
 
-Two layers kept the system running without attention:
+You tap Approve, and the file is written. Then a card asks for `wc -l today.md`. You tap Deny:
 
-1. **Preventive** — a daily restart at 11:00 UTC (03:00 PST / 04:00 PDT) cleared Claude's context window before it overflowed (Doudou searched the web aggressively; a 24h session ballooned past 200K tokens).
-2. **Reactive** — every 5 minutes, `healthcheck.sh` verifies the tmux session + `claude` + `bun` processes are alive. Any one missing → `restart_claude.sh` fires. It skips its checks for 4 minutes after a restart so Claude and the plugin have time to come up. Observed recovery: ~10 seconds.
+```
+#3 denied by the owner. Nothing ran.
+```
 
-## Security
+The `|` marks what is quoted from the call, and a message with the model's own words starts with the model's name. So neither can pass for a message from Doudou. Both texts above come from a run against the stand-in servers in `tests/`.
 
-Doudou runs as the unprivileged user `doudu`, with `--dangerously-skip-permissions` and web search enabled. Assume that a prompt injection (say, from a malicious news article) can run any command as `doudu`. The setup is built so that this does not turn into root:
+| Command | What it does |
+|---|---|
+| `/start` | begins a new conversation |
+| `/stop` | cancels the current task and denies anything pending |
+| `/log`, `/log 12` | shows the last tool calls, or one in full |
+| `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
+| `/model`, `/model 2` | shows the models you trust, or switches |
+| `/tools`, `/tools read_file ask` | shows what each tool may do, or makes one stricter |
+| `/export` | writes your records to a folder on the computer |
+| `/delete` | erases your records, after you confirm |
 
-- **Root only runs and writes root-owned files.** cron runs `/usr/local/sbin/restart_claude.sh` and `/usr/local/sbin/healthcheck.sh`, and their output goes to `/var/log/doudou/`. `doudu` can write to none of these paths. Keep anything root executes or writes out of `/home/doudu`: `doudu` owns that directory, so it can rename and replace any file in it, including a root-owned `chmod 444` one.
-- **The scripts never hand `doudu` root's terminal or open files.** Both scripts detach from the terminal before they start anything as `doudu`. Every `sudo -u doudu` call gets no TTY, no log file descriptor and a timeout. The restart lock lives in `/run/doudou`, which only root can enter.
-- **Look at the bot only as `doudu`:** `sudo -u doudu tmux attach -t =doudu`. Never point a root `tmux` at `doudu`'s socket, and don't use `su - doudu` from a root shell.
+## Four promises
 
-The system prompt lives in `/etc/claude-code/CLAUDE.md`, Claude Code's [managed memory](https://code.claude.com/docs/en/memory) location. It is root-owned, loads by default in every session whatever the working directory, and can't be skipped with `claudeMdExcludes`. Doudou can read it but cannot rewrite it.
+Each one has tests behind it, and a way to check it by hand.
 
-**What this does not stop.** An injected session runs as `doudu`, so it can still change what later sessions load or run, for example `~/CLAUDE.md` (Claude starts in `/home/doudu`, so this loads as project instructions), `~/.claude/CLAUDE.md`, hooks in `~/.claude/settings.json`, auto memory, or `~/.bashrc`, which runs before the launch command and can change how `claude` starts, including whether it loads any CLAUDE.md at all. It can also read anything `doudu` can, such as the Telegram bot token and Claude's login. So the root-owned prompt only stops the model from being talked into editing that one file; it is not an isolation boundary. The boundary this setup relies on is the Unix user: root never runs or writes any of those files, so none of them gets `doudu` to root.
+### User control
 
-Self-iteration ("evolve": Doudou proposes a diff, I apply it) doesn't need write access: a human applies the change to `/etc/claude-code/CLAUDE.md` as root.
+**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
 
-> **If you deployed an earlier version of this repo:** it put the scripts, the logs and `CLAUDE.md` in `/home/doudu`, which the service user owns. Root's cron ran and wrote files there, so anything running as `doudu`, including a prompt-injected Doudou, could get root. To fix it:
-> - Don't move the old files: `doudu` could have changed them. Install fresh copies from this repo as in [Setup](#setup-for-your-own-server), replace both lines in root's crontab, and overwrite `/etc/logrotate.d/doudou`.
-> - Read the old `/home/doudu/CLAUDE.md` before reusing any of it, then delete it and the old `restart_claude.sh` and `healthcheck.sh` from `/home/doudu`. A `CLAUDE.md` left there still loads as project instructions.
-> - If Doudou read untrusted web content while the old layout was live, you can't rule out that root was taken. Rebuild the server rather than patching it, and rotate the Telegram bot token and the Claude login.
+You also set each tool in `config.toml`:
 
-## Operational hardening
+| Tool | Settings | Default |
+|---|---|---|
+| read a file | `log`, `ask`, `off` | `log`: runs without asking, and is logged |
+| write a file | `ask`, `off` | `ask` |
+| run a command | `ask`, `off` | `ask` |
 
-Small pieces of infrastructure that aren't flashy but keep the system from dying silently:
+The phone can make a tool stricter, never looser. To loosen one you have to be at the computer: edit `config.toml`, delete `data/phone.json` and restart.
 
-- **Log rotation** via `/etc/logrotate.d/doudou` — `healthcheck.log` and `cron.log` live in root-owned `/var/log/doudou`, rotate daily, keep 7 days compressed. Without this, a runaway restart loop could fill the droplet's disk overnight.
-- **One restart at a time** — `restart_claude.sh` takes an `flock` lock, so the daily restart and a healthcheck restart that fire in the same minute don't both type the launch command.
-- **Fail closed** — if the old tmux session won't die or a new one can't be created, the restart stops and logs why instead of typing the launch command into whatever is there. Leftover `claude` / `bun` processes get `SIGKILL` after 5 seconds, and the restart stops if any survive, so the old plugin isn't left polling the same bot token as the new one.
+**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`.
 
-## Setup (for your own server)
+**Limit.** Reads do not ask by default, and what is read goes to the model you chose. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. Read the card before you tap.
 
-Assumes an Ubuntu droplet with `tmux`, `bun`, and the Claude Code CLI installed.
+### Transparency
+
+**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation to a model is recorded before it leaves, with the model's name and the address it went to.
+
+**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The tests compare the record with what the stand-in model server received, request by request. Tests: `tests/test_log.py`, `tests/test_records.py`.
+
+**Limit.** You cannot see what a model provider does with a request after it arrives.
+
+### Data ownership
+
+**Promise.** The log and the record of requests are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
+
+**Check it.** Run `/export` and open the files in `data/exports/`. Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`.
+
+**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram.
+
+### Privacy
+
+**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model.
+
+**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. Tests: `tests/test_choices.py`.
+
+**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
+
+## Who sees what
+
+| | Telegram | A cloud model's provider | Your machine |
+|---|---|---|---|
+| Your messages and the replies | yes | yes | yes |
+| File contents | when a card, a reply, `/log` or `/sent` shows them | when the agent reads the file | yes |
+| Commands and file changes | yes, on the card | yes, the model wrote them | yes |
+| Command output | when a reply, `/log` or `/sent` shows it | yes | yes |
+| The log and the record of requests | what `/log` and `/sent` show | no | yes |
+| Bot token | yes, it is their token | no | the daemon; without Docker, also an approved command |
+| API key | no | yes, it is their key | the daemon; without Docker, also an approved command |
+
+With an `ollama/...` model, the middle column is empty: requests go to Ollama on your machine. Telegram keeps cloud chats on its servers. For the Claude API, see [how long Anthropic keeps data](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
+
+## How it is built
+
+```
+phone, Telegram
+      |
+      v
++-- your machine ---------------------------------------------+
+|  daemon: secrets, records, approvals                        | ---> the model you chose
+|      |  passes on reads, and the bytes you approved         |      (Claude, or Ollama here)
+|      v                                                      |
+|  runner: the workspace folder; no secrets, and no network   |
+|          when it runs in its container                      |
++-------------------------------------------------------------+
+```
+
+The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop) and `runner.py` (what touches your files).
+
+## Quick start
+
+You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need Docker, or Python 3.11 or newer to run without it.
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with v1, send `/revoke` instead and take the new token. Do not reuse the old one: the v1 agent could read it.
+2. Get the code and make your settings:
+
+   ```bash
+   git clone https://github.com/EM917/doudou && cd doudou
+   cp config.example.toml config.toml
+   cp secrets.env.example secrets.env
+   chmod 600 config.toml secrets.env
+   mkdir -p workspace run data
+   ```
+
+3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models in `config.toml`, and set `allowed_user_id = 1` for now.
+4. Start it, in one of the two ways below.
+5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
+
+**With Docker** (recommended; so far only checked in CI). The runner gets no network, no secrets and no view of the log.
 
 ```bash
-# 1. Create the service user (keep it out of sudo, adm and staff)
-sudo useradd -m -s /bin/bash doudu
-
-# 2. Log in and install the Telegram plugin as that user (follow prompts).
-#    -i uses doudu's own PATH and starts in /home/doudu
-sudo -iu doudu claude
-
-# 3. Write your system prompt — root-owned, outside doudu's home
-sudo install -d -m 0755 -o root -g root /etc/claude-code
-sudo install -m 0644 -o root -g root CLAUDE.md.example /etc/claude-code/CLAUDE.md
-sudoedit /etc/claude-code/CLAUDE.md        # add your personal context
-
-# 4. Install scripts and the log directory — root-owned, outside doudu's home
-sudo install -o root -g root -m 0755 restart_claude.sh healthcheck.sh /usr/local/sbin/
-sudo install -d -m 0750 -o root -g adm /var/log/doudou
-sudo -u doudu mkdir -p /home/doudu/doudu-data   # Doudou's own data files
-
-# 5. Configure log rotation
-sudo tee /etc/logrotate.d/doudou > /dev/null <<'LOGROTATE'
-/var/log/doudou/*.log {
-    daily
-    missingok
-    rotate 7
-    compress
-    delaycompress
-    notifempty
-    create 0640 root adm
-}
-LOGROTATE
-sudo logrotate -d /etc/logrotate.d/doudou   # dry run; should report no errors
-
-# 6. Start it once by hand and finish first-run setup
-sudo /usr/local/sbin/restart_claude.sh
-sudo -u doudu tmux attach -t =doudu
-# accept the first-run prompts (bypass-permissions warning, folder trust),
-# then run /context all: Memory files should list /etc/claude-code/CLAUDE.md
-# detach with Ctrl-b d, then check the healthcheck can see both processes:
-pgrep -u doudu -x claude && pgrep -u doudu -x bun
-
-# 7. Install cron last (root crontab) — /var/log/doudou must exist first
-sudo crontab -e
-# paste the two lines from crontab.example
+echo "DOUDOU_UID=$(id -u)" > .env
+docker compose up --build
 ```
 
-## While it ran
+**Without Docker.** Use two terminals, both in the repo folder:
 
-Doudou ran daily on 1 vCPU / 2 GB and recovered from crashes without help. The one failure no script could fix: when Claude's Anthropic OAuth token expired, a human had to run `/login`.
+```bash
+python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requirements.txt
+~/.venvs/doudou/bin/python doudou/runner.py workspace run/runner.sock
+```
 
-## Known issues fixed after retirement
+```bash
+~/.venvs/doudou/bin/python -m doudou.daemon
+```
 
-Matt Abate reported the first three after reading the code; the fourth was reported privately. All four were fixed after Doudou was retired:
+Run like this, an approved command runs as you, with your network. It can read and change any file you can, including `secrets.env`, `config.toml`, the log and the tool settings. The card is then the one thing in between.
 
-- [#1](https://github.com/EM917/doudou/issues/1) — as committed, `healthcheck.sh` looked for the tmux session as root, on root's tmux socket, while the session lives on `doudu`'s. A box running this copy would fail check 1 every time, restart Claude every 5 minutes and never reach checks 2 and 3. It now checks as `doudu`.
-- [#2](https://github.com/EM917/doudou/issues/2) — the daily restart and the healthcheck both run at 11:00, and nothing stopped two restarts from overlapping, so a second launch command could be typed into the running Claude. `restart_claude.sh` now takes a lock and won't send the launch command unless it created a fresh session, and the healthcheck skips its checks for 4 minutes after a restart.
-- [#3](https://github.com/EM917/doudou/issues/3) — `tmux new-session` had no `-c`, so a manual run from another directory started Claude there, where it never found `/home/doudu/CLAUDE.md` and ran without its system prompt. The session now always starts in `/home/doudu`, and the system prompt now lives in `/etc/claude-code/`, which loads whatever the directory.
-- Reported privately: the scripts and logs that root's cron uses lived in a directory the service user owns, which gave the service user a path to root. See [Security](#security).
+**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
 
-## Roadmap
+## Tests
 
-What a v2 would have changed:
+```bash
+~/.venvs/doudou/bin/pip install pytest
+~/.venvs/doudou/bin/python -m pytest tests
+```
 
-- **Drop the CLI for the Anthropic Python SDK** — replaces tmux + simulated keystrokes with a proper daemon (systemd or Docker). Also eliminates the fixed `sleep` in `restart_claude.sh` before the launch command is typed, which shell-init time can exceed under CPU pressure.
-- **Separate state layers** — short-term conversation / long-term structured data (SQLite) / retrieval memory (vector DB + RAG), instead of concatenating everything into one Markdown file.
-- **Sandbox `web_search`** — allowlist trusted sources to shrink the prompt-injection surface.
-- **Tighten the permission model beyond `CLAUDE.md`** — `--dangerously-skip-permissions` lets Claude do anything `doudu` can, including rewriting the user-level files Claude Code loads as instructions (see [Security](#security)). Once long-term state moves to SQLite + a vector store, those files need the same root-owned treatment (or structured read-only paths) that the system prompt has. A root-owned `/etc/claude-code/managed-settings.json` can turn off auto memory (`autoMemoryEnabled`) and non-managed hooks (`allowManagedHooksOnly`), but that only holds if Claude is launched by a root-controlled unit rather than from `doudu`'s shell. The trust boundary should shrink as persistent data grows, not the other way around.
-- **Liveness vs. readiness health checks** — `pgrep` proves the process is alive, not that it's still responding. In v2, each successful Telegram reply would `touch` a heartbeat file, and healthcheck would trip on stale timestamps rather than missing PIDs.
+They run the real daemon and a real runner between a fake Telegram and fake model servers on localhost. `tests/check_containers.sh` checks the container setup and needs Docker.
 
-While it ran, I deliberately held off on the v2 rewrite: the system ran every day and the ugliness was survivable. Every refactor is a new bug opportunity, and a working system with 100+ days of uptime earns patience.
+## Limits
 
----
+- One owner, one task at a time, text messages. No web search, voice or schedules.
+- The conversation is kept in memory. A restart begins a new one, and so does `/start`.
+- Text in a file or in command output can try to talk the model into something. The gate stops what follows from becoming a change or a command. It does not stop the model from reading more files, unless you set `read_file` to `ask`.
+- Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
+- How well a given local model uses the tools has not been tried.
+- A command is stopped after two minutes.
+- Forwarded messages are not read, because someone else wrote them.
 
-MIT License. Bring your own Claude subscription.
+## Similar projects
+
+Asking for approval on a phone is not new. These do more than Doudou, and may suit you better:
+
+- [OpenClaw](https://github.com/openclaw/openclaw) is a large assistant with many channels and local models. It has [approvals for commands](https://docs.openclaw.ai/tools/exec-approvals), also through Telegram; asking is off by default.
+- [Wirken](https://github.com/gebruder/wirken) logs each tool call in a hash-chained log before it runs, runs shell commands in a container without network, and works with Ollama and many chat apps.
+- [AgentVault](https://github.com/aashish254/agentvault) wraps an agent you already use, such as Claude Code. It has phone approvals, a signed log you can verify and a network proxy.
+- Anthropic's [Telegram plugin for Claude Code](https://code.claude.com/docs/en/channels) sends permission prompts to your phone, and gives you all of Claude Code.
+
+Doudou has fewer features than any of them, and its log is not hash-chained or signed. What it offers instead is size: one person can read all of it, and each promise above names its tests.
+
+## v1
+
+The scripts for v1 are in [`v1/`](v1/), with the issues found in them. The fixes came after the shutdown and never ran on a server.
+
+MIT License. See [LICENSE](LICENSE).

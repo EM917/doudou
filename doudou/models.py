@@ -1,0 +1,72 @@
+"""The models the owner trusts. Every request that carries a conversation is recorded before it leaves."""
+import json
+import threading
+from concurrent import futures
+
+import anthropic
+
+from doudou.config import OLLAMA
+
+MAX_TOKENS = 64_000
+RETRIES = 2
+
+
+class RunsElsewhere(Exception):
+    pass
+
+
+class Model:
+    def __init__(self, name, config, store):
+        self.name, self.local = name, name.startswith(OLLAMA)
+        self.thread = threading.local()
+
+        def record(request):  # called for each attempt, in the thread that makes it; if it fails, nothing is sent
+            if self.thread.cancel.is_set():  # no retry after /stop, and no new record after /delete
+                raise InterruptedError
+            body = json.loads(request.content)
+            if "messages" in body:
+                store.sent(name, request.url.host, body)
+
+        # No redirects, no tracing, and for a local model no proxy: each could take a conversation somewhere else.
+        http = anthropic.DefaultHttpxClient(event_hooks={"request": [record]}, follow_redirects=False,
+                                            trust_env=not self.local)
+        server = {"api_key": "ollama", "base_url": config.ollama_url} if self.local else {"api_key": config.api_key}
+        self.client = anthropic.Anthropic(http_client=http, max_retries=RETRIES, open_telemetry=False, **server)
+        self.host = self.client.base_url.host
+
+    def ask(self, cancel, **request):
+        """Return the reply, or None as soon as `cancel` is set. The request has a thread of its own, so that /stop
+        does not wait for a server that hangs. What such a thread still gets is dropped."""
+        reply = futures.Future()
+
+        def work():
+            self.thread.cancel = cancel
+            try:
+                reply.set_result(self._ask(cancel, request))
+            except Exception as error:
+                reply.set_exception(error)
+
+        threading.Thread(target=work, daemon=True).start()
+        while not cancel.is_set():
+            if futures.wait([reply], timeout=0.1).done:
+                return reply.result()
+        return None
+
+    def _ask(self, cancel, request):
+        name, extra = self.name.removeprefix(OLLAMA), {}
+        if self.local:  # Ollama can hand a model on to its cloud under any name, so ask it. This holds only the name.
+            details = self.client.post("/api/show", body={"model": name}, cast_to=object)
+            if details.get("remote_host") or details.get("remote_model"):
+                raise RunsElsewhere
+        else:
+            extra = {"cache_control": {"type": "ephemeral"}}
+        # The Claude API can fall back to another model when one declines. That stays off: the owner picked this one.
+        with self.client.messages.stream(model=name, max_tokens=MAX_TOKENS, **extra, **request) as stream:
+            for _ in stream:
+                if cancel.is_set():
+                    return None
+            reply = stream.get_final_message()
+        if not all(isinstance(block.input, dict) for block in reply.content if block.type == "tool_use"):
+            raise ValueError
+        reply.to_json()  # fails on half a character, which could not be logged, shown or sent back
+        return reply

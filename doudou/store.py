@@ -1,0 +1,95 @@
+"""The records on this computer: one row per tool call and one per model request, written before anything happens."""
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, asked REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
+    tool TEXT NOT NULL, args TEXT NOT NULL, digest TEXT, decision TEXT, decided REAL,
+    started REAL, finished REAL, ok INTEGER, result TEXT);
+CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
+    earlier INTEGER NOT NULL, body TEXT NOT NULL);
+"""
+
+
+class Store:
+    def __init__(self, folder):
+        self.folder, self.path = folder, folder / "log.db"
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o700)  # for this user alone
+        self._create()
+
+    def _create(self):
+        self.last = []  # the messages of the latest request
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript(SCHEMA)
+
+    def _run(self, sql, values=()):
+        # A new connection each time: the agent thread writes while the poll thread reads.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.row_factory = sqlite3.Row
+            cursor = db.execute(sql, values)
+            return cursor.lastrowid, cursor.fetchall()
+
+    def record(self, model, host, tool, args):
+        return self._run("INSERT INTO calls (asked, model, host, tool, args) VALUES (?, ?, ?, ?, ?)",
+                         (time.time(), model, host, tool, json.dumps(args, ensure_ascii=False)))[0]
+
+    def decide(self, call, decision, digest=None, result=None):
+        self._run("UPDATE calls SET decision = ?, decided = ?, digest = ?, result = ? WHERE id = ?",
+                  (decision, time.time(), digest, result, call))
+
+    def start(self, call):
+        self._run("UPDATE calls SET started = ? WHERE id = ?", (time.time(), call))
+
+    def finish(self, call, ok, result):
+        self._run("UPDATE calls SET finished = ?, ok = ?, result = ? WHERE id = ?", (time.time(), ok, result, call))
+
+    def deny_unanswered(self):
+        """After a restart nothing is pending any more. Return the ids that were."""
+        rows = self._run("SELECT id FROM calls WHERE decision IS NULL ORDER BY id")[1]
+        for row in rows:
+            self.decide(row["id"], "denied: the daemon restarted")
+        return [row["id"] for row in rows]
+
+    def sent(self, model, host, body):
+        """Each request repeats the conversation so far. If it starts with all messages of the row before,
+        store only the new ones, and in `earlier` how many were left out."""
+        messages = body["messages"]
+        earlier = len(self.last) if messages[:len(self.last)] == self.last else 0
+        self._run("INSERT INTO sent (at, model, host, earlier, body) VALUES (?, ?, ?, ?, ?)",
+                  (time.time(), model, host, earlier, json.dumps({**body, "messages": messages[earlier:]})))
+        self.last = messages
+
+    def request(self, number):
+        """The whole body of one request, as it was sent, or None."""
+        rows = self._run("SELECT * FROM sent WHERE id <= ? AND id >= (SELECT max(id) FROM sent WHERE id <= ? AND "
+                         "earlier = 0) ORDER BY id", (number, number))[1]
+        if not rows or rows[-1]["id"] != number:
+            return None
+        bodies = [json.loads(row["body"]) for row in rows]
+        return {**bodies[-1], "messages": [message for body in bodies for message in body["messages"]]}
+
+    def recent(self, table, count=10):
+        return self._run(f"SELECT * FROM {table} ORDER BY id DESC LIMIT ?", (count,))[1]
+
+    def get(self, table, number):
+        rows = self._run(f"SELECT * FROM {table} WHERE id = ?", (number,))[1]
+        return rows[0] if rows else None
+
+    def export(self):
+        """Write both tables to a new folder as JSON. Return the folder."""
+        folder = self.folder / "exports" / time.strftime("%Y-%m-%d-%H%M%S")
+        folder.mkdir(mode=0o700, parents=True)
+        for table in ("calls", "sent"):
+            rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]
+            with open(os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+                json.dump(rows, file, indent=1)
+        return folder
+
+    def clear(self):
+        for file in self.folder.glob("log.db*"):  # the journal too, if a crash left one
+            file.unlink()
+        self._create()

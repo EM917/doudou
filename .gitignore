@@ -4,3 +4,12 @@ CLAUDE.md
 *-data/
 .env
 *.key
+
+# v2: your settings, secrets, log and files
+/config.toml
+/secrets.env
+/data/
+/run/
+/workspace/
+.venv/
+__pycache__/

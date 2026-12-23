@@ -1,0 +1,61 @@
+"""The daemon does not start on a setup that other users could read or that names no owner."""
+import subprocess
+import sys
+
+import pytest
+from conftest import REPO
+
+from doudou import config
+
+GOOD = 'allowed_user_id = 7\nmodels = ["claude-m"]\napproval_timeout_seconds = 5\n'
+
+
+@pytest.fixture
+def setup(tmp_path):
+    def write(settings=GOOD, secrets="TELEGRAM_BOT_TOKEN=t\nANTHROPIC_API_KEY=k\n", mode=0o600, secrets_mode=0o600):
+        for name, text, bits in (("config.toml", settings, mode), ("secrets.env", secrets, secrets_mode)):
+            (tmp_path / name).write_text(text)
+            (tmp_path / name).chmod(bits)
+        return tmp_path / "config.toml"
+    return write
+
+
+def test_a_good_setup_loads_and_does_not_print_secrets(setup):
+    loaded = config.load(setup())
+    assert (loaded.allowed_user_id, loaded.telegram_token, loaded.api_key) == (7, "t", "k")
+    assert "telegram_token" not in repr(loaded) and "api_key" not in repr(loaded)
+
+
+def test_secrets_can_come_from_the_environment(setup, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "from-env")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-from-env")
+    loaded = config.load(setup(secrets=""))
+    assert (loaded.telegram_token, loaded.api_key) == ("from-env", "key-from-env")
+
+
+@pytest.mark.parametrize("bad, said", [
+    ({"mode": 0o604}, "chmod 600"),
+    ({"mode": 0o640}, "chmod 600"),
+    ({"secrets_mode": 0o644}, "chmod 600"),
+    ({"settings": GOOD.replace("allowed_user_id = 7\n", "")}, "allowed_user_id"),
+    ({"settings": GOOD.replace("7", "0")}, "allowed_user_id"),
+    ({"settings": GOOD.replace("7", "-100")}, "allowed_user_id"),
+    ({"settings": GOOD.replace("7", '"7"')}, "allowed_user_id"),
+    ({"settings": GOOD.replace("7", "true")}, "allowed_user_id"),
+    ({"settings": GOOD + "allow_all = true\n"}, "unknown setting allow_all"),
+    ({"settings": GOOD.replace("= 5", "= 10000000000")}, "approval_timeout_seconds"),  # more than a timer can hold
+    ({"settings": "allowed_user_id ="}, "config.toml"),
+    ({"secrets": "TELEGRAM_BOT_TOKEN=t\n"}, "ANTHROPIC_API_KEY"),
+    ({"secrets": "TELEGRAM_BOT_TOKEN=t # my bot\nANTHROPIC_API_KEY=k\n"}, "Set TELEGRAM_BOT_TOKEN in"),
+])
+def test_a_bad_setup_stops_the_start(setup, bad, said):
+    done = subprocess.run([sys.executable, "-m", "doudou.daemon", str(setup(**bad))], cwd=REPO, env={},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and said in done.stderr and "Traceback" not in done.stderr
+
+
+def test_the_example_config_needs_an_owner_and_is_otherwise_valid(setup):
+    example = (REPO / "config.example.toml").read_text()
+    with pytest.raises(config.ConfigError, match="allowed_user_id"):
+        config.load(setup(settings=example))
+    assert config.load(setup(settings=example.replace("allowed_user_id = 0", "allowed_user_id = 7")))
