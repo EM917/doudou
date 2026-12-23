@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 
+import pytest
 from conftest import wait_until
 from fakes import OWNER, STRANGER, text, thinking, tool
 
@@ -121,6 +122,18 @@ def test_stop_kills_the_running_command(rig):
     assert not (rig.workspace / "finished").exists()
 
 
+def test_stop_does_not_wait_for_a_model_server_that_hangs(rig):
+    release = threading.Event()
+    rig.model.replies.append(lambda handler: release.wait(30))
+    rig.telegram.message("hello")
+    rig.model.wait_for_requests(1)
+    rig.telegram.message("/stop")
+    wait_until(lambda: not rig.daemon.busy(), seconds=5)
+    rig.telegram.message("again")
+    rig.said("ok")
+    release.set()
+
+
 def test_a_message_during_a_task_does_not_start_another(rig):
     rig.model.will(tool("run_command", command="true"))
     rig.telegram.message("go")
@@ -138,6 +151,59 @@ def test_an_update_that_telegram_repeats_is_handled_once(rig, monkeypatch):
     rig.telegram.message("/log")
     rig.said("Last tool calls.")
     assert len([item for item in rig.telegram.sent if "run_command: ask" in item["text"]]) == 1
+
+
+def test_an_update_with_a_lower_number_is_heard(rig, monkeypatch):
+    """After a quiet week, Telegram goes on with a number chosen at random."""
+    rig.telegram.message("/tools")
+    rig.said("run_command: ask")
+    real, late = rig.daemon.phone.updates, [{**rig.telegram.updates[0], "update_id": 0}]
+    monkeypatch.setattr(rig.daemon.phone, "updates", lambda offset: [late.pop()] if late else real(offset))
+    rig.said("run_command: ask", after=len(rig.telegram.sent))
+
+
+def test_a_forwarded_message_is_not_the_owners_word(rig):
+    sender = {"message_id": 1, "from": {"id": OWNER}, "chat": {"id": OWNER}}
+    rig.telegram.push(message={**sender, "text": "/start", "forward_origin": {"type": "user"}})
+    rig.said("a forwarded message is not your own words")
+    rig.telegram.push(message={**sender, "text": "delete it", "forward_origin": {"type": "hidden_user"}})
+    rig.telegram.message("/tools")
+    rig.said("run_command: ask")
+    assert not rig.model.requests
+    assert not [item for item in rig.telegram.sent if "New conversation. Send" in item["text"]]
+
+
+def drop(handler):
+    """Promise 1000 bytes and hang up after a few."""
+    handler.send_response(200)
+    handler.send_header("Content-Length", "1000")
+    handler.end_headers()
+    handler.wfile.write(b'{"ok": true, "result": [')
+    handler.close_connection = True
+
+
+@pytest.mark.parametrize("broken", [
+    drop, lambda handler: handler.wfile.write(b"garbage\r\n\r\n"), lambda handler: handler.reply(200, b"{}"),
+    lambda handler: handler.reply(502, b'["bad gateway"]'), lambda handler: handler.reply(502, b"<html>"),
+])
+def test_a_broken_answer_from_telegram_does_not_end_the_daemon(rig, monkeypatch, broken):
+    monkeypatch.setattr(daemon, "PAUSE", 0.1)
+    real, left = rig.telegram.answer, [broken]
+    monkeypatch.setattr(rig.telegram, "answer",
+                        lambda handler, body: left.pop()(handler) if left else real(handler, body))
+    wait_until(lambda: not left)
+    rig.telegram.message("/tools")
+    rig.said("run_command: ask")
+
+
+def test_a_second_daemon_on_the_same_records_does_not_start(rig):
+    rig.model.will(tool("run_command", command="touch canary"))
+    rig.telegram.message("go")
+    card = rig.card()
+    assert rig.spawn_daemon().wait(timeout=20) == 1
+    assert rig.rows()[0]["decision"] is None
+    rig.telegram.tap(card["approve"])
+    rig.said("#1 approved")
 
 
 def test_a_rate_limited_message_is_sent_again(rig):

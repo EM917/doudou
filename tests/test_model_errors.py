@@ -94,7 +94,6 @@ def test_a_call_in_a_reply_that_ended_early_is_logged_and_not_run(rig, stop, sai
     tool("write_file", path="canary"),
     tool("shell", command="touch canary"),
     tool("read_file", path="a\0b"),
-    {"type": "tool_use", "name": "run_command", "input": {}, "raw": '"touch canary"'},
 ])
 def test_malformed_calls_go_back_to_the_model_as_errors(rig, call):
     rig.model.will(call)
@@ -106,12 +105,36 @@ def test_malformed_calls_go_back_to_the_model_as_errors(rig, call):
     assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
 
 
-@pytest.mark.parametrize("raw", ['{"command": touch canary', '{"command": "touch canary\\ud800"}'])
+@pytest.mark.parametrize("raw", ['{"command": touch canary', '{"command": "touch canary\\ud800"}', '"touch canary"'])
 def test_a_call_that_is_not_json(rig, raw):
     rig.model.replies.append((({**CANARY, "raw": raw},), "tool_use"))
     rig.telegram.message("hello")
     rig.said("not valid JSON")
     nothing_ran_and_the_next_message_works(rig)
+
+
+def test_half_a_character_in_a_reply_does_not_break_the_conversation(rig):
+    rig.model.will(text("hello \ud83d"))
+    rig.telegram.message("hello")
+    rig.said("not valid JSON")
+    nothing_ran_and_the_next_message_works(rig)
+
+
+def test_what_the_model_sent_is_not_printed(rig, capfd, monkeypatch):
+    """/delete cannot erase what is on a terminal or in `docker logs`."""
+    def fail(block, cancel):
+        raise ValueError(block.input["command"])
+    monkeypatch.setattr(rig.daemon.agent, "run_tool", fail)
+    rig.model.will({**CANARY, "raw": '"touch canary"'})
+    rig.telegram.message("hello")
+    rig.said("not valid JSON")
+    rig.idle()
+    rig.model.will(CANARY)
+    rig.telegram.message("hello")
+    rig.said("Internal error (ValueError)")
+    rig.idle()
+    printed = "".join(capfd.readouterr())
+    assert "ValueError" in printed and "touch canary" not in printed
 
 
 def test_an_endless_loop_of_reads_is_paused(rig, monkeypatch):

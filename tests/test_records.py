@@ -2,6 +2,7 @@
 import html
 import json
 import stat
+import threading
 import time
 
 import pytest
@@ -13,7 +14,7 @@ from doudou import models
 
 def talk(rig):
     """A conversation with a tool call in it. Three requests."""
-    (rig.workspace / "notes.txt").write_text("CANARY-file 你好 \u202e")
+    (rig.workspace / "notes.txt").write_text("CANARY-file 你好 \u202e\n#9")
     rig.model.will(thinking("signed"), text("Looking."), tool("read_file", path="notes.txt"))
     rig.telegram.message("CANARY-question")
     rig.said("ok")
@@ -43,7 +44,7 @@ def test_the_sent_command_lists_requests_and_shows_one_in_full(rig):
     rig.telegram.message("/sent")
     listing = rig.said("Last requests to a model.")["text"]
     assert "to claude-test at 127.0.0.1: 1 new of 1 messages\n  CANARY-question" in listing
-    assert "2 new of 3 messages\n  CANARY-file 你好 &lt;U+202E&gt;" in listing and "2 new of 5 messages" in listing
+    assert "2 new of 3 messages\n  CANARY-file 你好 &lt;U+202E&gt; #9" in listing and "2 new of 5 messages" in listing
     rig.telegram.message("/sent 3")
     shown = html.unescape(rig.said("To claude-test at 127.0.0.1")["text"]).replace("</pre>", "")
     assert "<U+202E>" in shown
@@ -158,6 +159,36 @@ def test_delete_does_nothing_without_the_owners_yes(rig, monkeypatch):
     rig.telegram.tap(second["approve"])
     rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "expired" in item["text"], second["next"])
     assert len(rig.rows("sent")) == 3
+
+
+def test_stop_takes_the_delete_card_back(rig):
+    rig.telegram.message("hello")
+    rig.said("ok")
+    rig.idle()
+    rig.telegram.message("/delete")
+    card = rig.card()
+    rig.telegram.message("/stop")
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "already used" in item["text"])
+    assert len(rig.rows("sent")) == 1
+
+
+def test_nothing_is_recorded_after_a_delete_by_a_request_that_was_stopped(make_rig, monkeypatch):
+    """The server hangs, and drops the connection later. The SDK would then try again."""
+    monkeypatch.setattr(models, "RETRIES", 2)
+    rig, release = make_rig(), threading.Event()
+    rig.start_daemon()
+    rig.model.replies.append(lambda handler: release.wait(30))
+    rig.telegram.message("private")
+    rig.model.wait_for_requests(1)
+    rig.telegram.message("/stop")
+    rig.idle()
+    rig.telegram.message("/delete")
+    rig.telegram.tap(rig.card()["approve"])
+    rig.said("Erased.")
+    release.set()
+    time.sleep(3)  # the SDK waits up to two seconds before it tries again
+    assert len(rig.model.requests) == 1 and not rig.rows("sent")
 
 
 def test_delete_waits_for_the_task_to_end(rig):

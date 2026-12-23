@@ -3,6 +3,7 @@ import functools
 import json
 import subprocess
 import sys
+import threading
 
 import pytest
 from conftest import REPO, wait_until
@@ -164,12 +165,18 @@ def test_a_local_conversation_does_not_go_through_a_proxy(make_rig, monkeypatch)
     from doudou.models import Model
     from doudou.store import Store
     c = config.load(rig.config_file)
-    model = Model("ollama/qwen:4b", c, Store(c.data))
-    assert not model.runs_elsewhere()
-    with model.stream(messages=[{"role": "user", "content": "private"}]) as stream:
-        stream.get_final_message()
+    assert Model("ollama/qwen:4b", c, Store(c.data)).ask(threading.Event(), messages=[
+        {"role": "user", "content": "private"}])
     proxy.close()
     assert len(rig.ollama.requests) == 1 and not proxy.requests
+
+
+def test_the_sdk_offers_no_conversation_to_a_tracer(make_rig, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content")
+    rig = make_rig(**BOTH)
+    rig.start_daemon()
+    for model in rig.daemon.agent.models.values():
+        assert model.client.open_telemetry["traces"]["enabled"] is False
 
 
 def test_a_redirect_is_not_followed(make_rig):

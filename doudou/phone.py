@@ -55,15 +55,15 @@ class Phone:
                     return json.load(response)["result"]
             except urllib.error.HTTPError as error:
                 try:
-                    answer = json.load(error)
-                except ValueError:
+                    answer = dict(json.load(error))
+                except Exception:  # an error page of something in between
                     answer = {}
                 wait = answer.get("parameters", {}).get("retry_after")
                 if wait and not last:
                     time.sleep(wait)
                     continue
                 raise TelegramError(error.code, answer.get("description", "no description")) from None
-            except (OSError, ValueError) as error:  # no network, timeout, or an answer that is not JSON
+            except Exception as error:  # no network, a timeout, half an answer, or one that is not from Telegram
                 raise TelegramError(0, type(error).__name__) from None
 
     def updates(self, offset):

@@ -5,6 +5,8 @@ executes a tool itself; that is the runner's job.
 
 Usage: python -m doudou.daemon [config.toml]
 """
+import collections
+import fcntl
 import json
 import os
 import sys
@@ -32,6 +34,7 @@ File changes and commands wait for your Approve. /tools shows whether reads do t
 /export writes your records to a folder on the computer
 /delete erases them, after you confirm"""
 
+PAUSE = 5  # seconds, after Telegram could not be reached
 LOOSEN = "On the computer: edit config.toml, delete data/phone.json and restart the daemon."
 
 
@@ -47,11 +50,19 @@ class Daemon:
         self.cancel = threading.Event()
 
     def run(self):
+        with open(self.store.folder / "lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:  # two daemons would answer the same taps and deny each other's cards
+                sys.exit(f"Another daemon already uses {self.store.folder}.")
+            self.poll()
+
+    def poll(self):
         calls = ", ".join(f"#{call}" for call in self.store.deny_unanswered())
         self.phone.tell(f"Doudou started, with a new conversation.\n{self.where()}"
                         + (f"\nThe daemon restarted. Now denied, and never run: {calls}" if calls else ""))
         print("daemon: polling Telegram", flush=True)
-        offset = 0
+        offset, seen = 0, collections.deque(maxlen=100)
         while True:
             try:
                 updates = self.phone.updates(offset)
@@ -59,16 +70,17 @@ class Daemon:
                 if error.code in (401, 404):
                     sys.exit("Telegram does not accept the bot token.")
                 print(f"daemon: {error}", file=sys.stderr, flush=True)
-                time.sleep(5)
+                time.sleep(PAUSE)
                 continue
             for update in updates:
-                if update["update_id"] < offset:  # a repeat
+                if update["update_id"] in seen:  # a repeat; a lower number is not, they can start again anywhere
                     continue
+                seen.append(update["update_id"])
                 offset = update["update_id"] + 1
                 try:
                     self.handle(update)
                 except Exception as error:  # one odd update must not end the daemon
-                    traceback.print_exc()
+                    report(error)
                     self.phone.tell(f"Internal error ({type(error).__name__}). Your last message was not handled.")
 
     def handle(self, update):
@@ -84,7 +96,10 @@ class Daemon:
                 self.phone.tell(decision)
             self.phone.answer_tap(tap["id"], decision or "This card was already used or has expired.")
         elif message["chat"]["id"] == self.owner:  # a chat with the bot has the user's own id; a group does not
-            self.command(message.get("text", ""))
+            if "forward_origin" in message:
+                self.phone.tell("Not read: a forwarded message is not your own words. You can paste its text.")
+            else:
+                self.command(message.get("text", ""))
 
     def busy(self):
         return self.task is not None and self.task.is_alive()
@@ -98,6 +113,7 @@ class Daemon:
         if name == "/stop":
             self.cancel.set()
             self.gate.settle("denied: stopped by the owner")
+            self.wipe.settle("denied: stopped by the owner")
             self.phone.tell("Stopping. Anything pending is denied." if self.busy() else "Nothing is running.")
         elif name == "/log":
             self.show_log(rest.lstrip("#"))
@@ -164,7 +180,7 @@ class Daemon:
         try:
             self.agent.run(text, cancel)
         except Exception as error:  # report it and stay up; the gate has already denied what was pending
-            traceback.print_exc()
+            report(error)
             self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.")
 
     def show_log(self, number):
@@ -198,6 +214,13 @@ class Daemon:
             self.phone.tell(f"#{row['id']} {clock(row['at'])}\nTo {row['model']} at {row['host']}", visible(body))
         else:
             self.phone.tell(f"There is no request {number}.")
+
+
+def report(error):
+    """Print where it broke, without the error's own text: that can quote the conversation, and /delete is not able
+    to erase what was printed."""
+    traceback.print_tb(error.__traceback__)
+    print(f"daemon: {type(error).__name__}", file=sys.stderr, flush=True)
 
 
 def clock(seconds):

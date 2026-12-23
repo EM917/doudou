@@ -4,7 +4,7 @@ import json
 
 import anthropic
 
-from doudou.models import Model
+from doudou.models import Model, RunsElsewhere
 from doudou.phone import visible
 from doudou.tools import TOOLS, call_runner, problem_with
 
@@ -83,14 +83,9 @@ class Agent:
     def ask_model(self, cancel):
         """One model request. Any failure is reported to the phone and returns None, so no tool runs."""
         try:
-            if self.model.runs_elsewhere():
-                self.phone.tell(f"Ollama would pass {self.model.name} on to another server. Nothing was sent to it.")
-                return None
-            with self.model.stream(system=SYSTEM, tools=self.tools, messages=self.messages) as stream:
-                for _ in stream:
-                    if cancel.is_set():
-                        return None
-                return stream.get_final_message()
+            return self.model.ask(cancel, system=SYSTEM, tools=self.tools, messages=self.messages)
+        except RunsElsewhere:
+            problem = f"Ollama would pass {self.model.name} on to another server. Nothing was sent to it."
         except anthropic.AuthenticationError:
             problem = "The API key was rejected."
         except anthropic.NotFoundError:
@@ -105,7 +100,7 @@ class Agent:
         except anthropic.APIConnectionError as error:
             problem = f"{self.model.host} could not be reached ({type(error.__cause__).__name__})."
         except ValueError:
-            problem = "The model sent a tool call that is not valid JSON."
+            problem = "The model sent a reply that is not valid JSON."
         self.phone.tell(f"{problem}\nNo tool call from this reply ran.")
         return None
 
