@@ -2,9 +2,9 @@
 
 Run an agent on your own machine from your phone. No file is changed and no command runs until you approve the exact call.
 
-You stay in control of your agent and your data. You choose the model (Claude, or a local one through Ollama), what each tool may do, and which Mac or Linux machine it runs on. Every tool call and every request to a model is written down on that machine, where you can read it, export it or erase it.
+You stay in control of your agent and your data. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call and every request to a model is written down on that machine, where you can read it, export it or erase it.
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers, not yet with a real bot or a real model. The container setup has been checked in CI on Linux; a full `docker compose up` has not been run yet.
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server.
 
 ## Why
 
@@ -14,7 +14,7 @@ Large companies now offer such agents. Many of them run in the company's cloud, 
 
 Doudou runs on a machine you control. It has fewer features than the big products, but you get:
 
-- **Data ownership:** your files and the agent's records are on your machine. You can export or erase the records.
+- **Data ownership:** your files and the agent's records are on the machine you choose. You can export or erase the records.
 - **Privacy:** you choose which model gets your data. With a local model, no AI company sees it. Messages pass through Telegram.
 - **Transparency:** every tool call is logged before it runs. You can read the log on your phone.
 - **User control:** you choose the model, the machine and what each tool may do. Every file change and command waits for your tap.
@@ -75,7 +75,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Promise.** The log and the record of requests are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
 
-**Check it.** Run `/export` and open the files in `data/exports/`. Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`.
+**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`.
 
 **Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram.
 
@@ -107,7 +107,7 @@ You also set each tool in `config.toml`:
 | write a file | `ask`, `off` | `ask` |
 | run a command | `ask`, `off` | `ask` |
 
-The phone can make a tool stricter, never looser. To loosen one you have to be at the computer: edit `config.toml`, delete `data/phone.json` and restart.
+The phone can make a tool stricter, never looser. To loosen one you have to be logged in to the machine that Doudou runs on: edit `config.toml`, delete `data/phone.json` and restart.
 
 **Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`.
 
@@ -124,6 +124,8 @@ The phone can make a tool stricter, never looser. To loosen one you have to be a
 | The log and the record of requests | what `/log` and `/sent` show | no | yes |
 | Bot token | yes, it is their token | no | the daemon; without Docker, also an approved command |
 | API key | no | yes, it is their key | the daemon; without Docker, also an approved command |
+
+On a rented server, the hosting company can also reach what the last column lists.
 
 With an `ollama/...` model, the middle column is empty: requests go to Ollama on your machine. Telegram keeps cloud chats on its servers. For the Claude API, see [how long Anthropic keeps data](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
@@ -144,9 +146,19 @@ phone, Telegram
 
 The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop) and `runner.py` (what touches your files).
 
+## Where to run it
+
+| | It answers | Who holds your files and records |
+|---|---|---|
+| Your own computer | while it is on and awake | you |
+| A machine at home that stays on | all the time | you |
+| A rented server | all the time | you, on a disk of the hosting company |
+
+v1 ran on a rented server, and v2 can too. You still choose the model, approve each change and hold the records. But the agent works on the files that you copy to the server, not on the ones on your computer, and the hosting company could read the disk, with your keys on it. A small server also has too little memory for most local models. If you do not want a hosting company to hold your files, use a machine of your own.
+
 ## Quick start
 
-You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need Docker, or Python 3.11 or newer to run without it.
+You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need [Docker with Compose](https://docs.docker.com/engine/install/), or Python 3.11 or newer to run without it.
 
 1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with v1, send `/revoke` instead and take the new token. Do not reuse the old one: the v1 agent could read it.
 2. Get the code and make your settings:
@@ -160,15 +172,32 @@ You need macOS or Linux, a Telegram account, and either a [Claude API key](https
    ```
 
 3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models in `config.toml`, and set `allowed_user_id = 1` for now.
-4. Start it, in one of the two ways below.
+4. Start it, in one of the ways below.
 5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
-**With Docker** (recommended; so far checked in CI, not with a full `docker compose up`). The runner gets no network, no secrets and no view of the log.
+**With Docker** (recommended). The runner gets no network, no secrets and no view of the log.
 
 ```bash
 echo "DOUDOU_UID=$(id -u)" > .env
 docker compose up --build
 ```
+
+Doudou stops when this command ends. Add `--detach` to keep it running in the background.
+
+**On a rented server.** Use Docker, on Linux. Log in as a normal user who [may use Docker](https://docs.docker.com/engine/install/linux-postinstall/), not as root. Do steps 1 to 3 there, and start Doudou in the background:
+
+```bash
+echo "DOUDOU_UID=$(id -u)" > .env
+docker compose up --build --detach
+docker compose logs --follow daemon
+```
+
+- The last command shows what the daemon prints, such as the user id for step 5. After a change in `config.toml`, run `docker compose restart daemon`.
+- Doudou comes back after a crash or a reboot, and tells you so on the phone. What was waiting for your approval is then denied.
+- No port has to be open for it: Doudou asks Telegram for new messages, and nothing calls in.
+- Copy the files it may work on into `workspace/`. An approved command sees that folder and not the rest of the server.
+- `docker compose down` stops it. Your files, records and settings stay in the folder.
+- Guard the login to the server. Whoever has it can read everything there and loosen the settings, and a user who may use Docker can do what root can.
 
 **Without Docker.** Use two terminals, both in the repo folder:
 
@@ -183,7 +212,7 @@ python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requiremen
 
 Run like this, an approved command runs as you, with your network. It can read and change any file you can, including `secrets.env`, `config.toml`, the log and the tool settings. The card is then the one thing in between.
 
-**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
+**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. In Docker, also set `ollama_url = "http://host.docker.internal:11434"`. On Linux, Ollama then has to listen on Docker's own address, usually `OLLAMA_HOST=172.17.0.1` ([where to set it](https://docs.ollama.com/faq)). Do not use `0.0.0.0` on a rented server: that can open Ollama to the internet. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
 
 ## Tests
 
@@ -200,7 +229,7 @@ They run the real daemon and a real runner between a fake Telegram and fake mode
 - The conversation is kept in memory. A restart begins a new one, and so does `/start`.
 - Text in a file or in command output can try to talk the model into something. The gate stops what follows from becoming a change or a command. It does not stop the model from reading more files, unless you set `read_file` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
-- How well a given local model uses the tools has not been tried.
+- Small local models make mistakes. Asked to change one line, `qwen3.5:4b` sometimes wanted to replace the whole file with that line. It is now told to keep the rest, and did so in the tries since then. The card shows what a change would remove, so read it.
 - A command is stopped after two minutes.
 - Forwarded messages are not read, because someone else wrote them.
 
