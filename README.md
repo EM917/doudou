@@ -4,7 +4,7 @@ Run an agent on your own machine from your phone. No file is changed and no comm
 
 You pick the model and set what each tool may do. Every tool call and every request to a model is written down on your computer, where you can look at it, export it or erase it.
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers, not yet with a real bot or a real model. The container setup has not run anywhere yet; it is waiting for CI.
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers, not yet with a real bot or a real model. The container setup has been checked in CI on Linux; a full `docker compose up` has not been run yet.
 
 ## Why
 
@@ -156,7 +156,7 @@ You need macOS or Linux, a Telegram account, and either a [Claude API key](https
 4. Start it, in one of the two ways below.
 5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
-**With Docker** (recommended, not run yet). The runner gets no network, no secrets and no view of the log.
+**With Docker** (recommended; so far only checked in CI). The runner gets no network, no secrets and no view of the log.
 
 ```bash
 echo "DOUDOU_UID=$(id -u)" > .env
