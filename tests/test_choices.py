@@ -133,6 +133,7 @@ def test_local_only_needs_no_api_key_and_sends_the_conversation_to_ollama_alone(
     'ollama_url = "http://192.168.1.5:11434"', 'ollama_url = "https://ollama.com"',
     'ollama_url = "http://localhost:11434@ollama.com"', 'ollama_url = "http://localhost.example.com"',
     'ollama_url = "http://127.0.0.1:11434/../@example.com"', 'ollama_url = "http://localhost\\\\@example.com"',
+    'ollama_url = "http://host.docker.internal:11434"',  # outside a container, that can be any computer
 ])
 def test_ollama_has_to_run_the_model_on_this_computer(tmp_path, setting, local_only):
     lines = {"allowed_user_id": "7", "models": '["ollama/qwen:4b"]', "approval_timeout_seconds": "5",
@@ -327,6 +328,20 @@ def test_neither_a_restart_nor_delete_loosens_a_tool_but_the_computer_can(rig):
     (rig.home / "data" / "phone.json").unlink()
     rig.restart()
     assert rig.daemon.choices.level("read_file") == "log"
+
+
+@pytest.mark.parametrize("command, kept", [("/tools run_command off", "run_command: ask"),
+                                           ("/model 2", "Model: claude-test")])
+def test_a_choice_that_cannot_be_saved_is_not_made(make_rig, command, kept):
+    """Otherwise the phone would show one thing until a restart, and get another one after it."""
+    rig = make_rig(**BOTH)
+    rig.start_daemon()
+    (rig.home / "data").chmod(0o500)  # stands in for a full disk
+    rig.telegram.message(command)
+    rig.said("Internal error (PermissionError). Your last message was not handled.")
+    (rig.home / "data").chmod(0o700)
+    rig.telegram.message(command.split()[0])
+    rig.said(kept)
 
 
 def test_the_stricter_of_phone_and_config_counts(rig):

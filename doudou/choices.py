@@ -30,15 +30,15 @@ class Choices:
         """Return False, and change nothing, if this would loosen the tool."""
         if LEVELS[tool].index(level) < LEVELS[tool].index(self.level(tool)):
             return False
-        self.tools[tool] = level
-        self.save()
+        self.save(self.model, {**self.tools, tool: level})
         return True
 
     def pick(self, model):
-        self.model = model
-        self.save()
+        self.save(model, self.tools)
 
-    def save(self):
+    def save(self, model, tools):
+        """Change the file, then the setting: what the phone shows is what a restart brings back."""
         draft = self.path.with_suffix(".new")
-        draft.write_text(json.dumps({"model": self.model, "tools": self.tools}))
+        draft.write_text(json.dumps({"model": model, "tools": tools}))
         os.replace(draft, self.path)
+        self.model, self.tools = model, tools

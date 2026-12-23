@@ -43,8 +43,10 @@ def test_secrets_can_come_from_the_environment(setup, monkeypatch):
     ({"settings": GOOD.replace("7", '"7"')}, "allowed_user_id"),
     ({"settings": GOOD.replace("7", "true")}, "allowed_user_id"),
     ({"settings": GOOD + "allow_all = true\n"}, "unknown setting allow_all"),
+    ({"settings": GOOD.replace("= 5", "= 10000000000")}, "approval_timeout_seconds"),  # more than a timer can hold
     ({"settings": "allowed_user_id ="}, "config.toml"),
     ({"secrets": "TELEGRAM_BOT_TOKEN=t\n"}, "ANTHROPIC_API_KEY"),
+    ({"secrets": "TELEGRAM_BOT_TOKEN=t # my bot\nANTHROPIC_API_KEY=k\n"}, "Set TELEGRAM_BOT_TOKEN in"),
 ])
 def test_a_bad_setup_stops_the_start(setup, bad, said):
     done = subprocess.run([sys.executable, "-m", "doudou.daemon", str(setup(**bad))], cwd=REPO, env={},

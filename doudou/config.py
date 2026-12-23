@@ -13,8 +13,10 @@ LEVELS = {  # what each tool may be set to, from loose to strict
 OLLAMA = "ollama/"  # a model with this prefix runs on this computer; any other goes to the Claude API
 MODEL = re.compile(rf"claude-[\w.-]+|{OLLAMA}[\w./:-]+")
 OLLAMA_CLOUD = re.compile(rf"{OLLAMA}.*[:-]cloud", re.IGNORECASE)  # Ollama sends these on to its own servers
-# host.docker.internal is Docker's name for the computer that a container runs on; see compose.yaml.
-THIS_COMPUTER = re.compile(r"http://(localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal)(:\d+)?/?")
+# host.docker.internal is Docker's name for the computer that a container runs on; elsewhere it can be any other.
+IN_DOCKER = Path("/.dockerenv").exists()
+THIS_COMPUTER = re.compile(r"http://(localhost|127\.0\.0\.1|\[::1\]" + r"|host\.docker\.internal" * IN_DOCKER
+                           + r")(:\d+)?/?")
 
 
 class ConfigError(Exception):
@@ -42,15 +44,11 @@ class Config:
         return self.home / "run" / "runner.sock"
 
 
-def positive(value):
-    return type(value) is int and value > 0
-
-
 CHECKS = {
-    "allowed_user_id": positive,
+    "allowed_user_id": lambda value: type(value) is int and value > 0,
     "models": lambda value: type(value) is list and value and all(
         type(name) is str and MODEL.fullmatch(name) and not OLLAMA_CLOUD.fullmatch(name) for name in value),
-    "approval_timeout_seconds": positive,
+    "approval_timeout_seconds": lambda value: type(value) is int and 0 < value <= 86_400,
     "local_only": lambda value: type(value) is bool,
     "ollama_url": lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
     "tools": lambda value: type(value) is dict and all(level in LEVELS.get(name, ()) for name, level in value.items()),
@@ -90,6 +88,6 @@ def load(path):
             secrets[name.strip()] = value.strip()
     token, key = (os.environ.get(name) or secrets.get(name, "") for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"))
     needed = {"TELEGRAM_BOT_TOKEN": token} | ({"ANTHROPIC_API_KEY": key} if cloud else {})
-    if missing := [name for name, value in needed.items() if not value]:
-        raise ConfigError(f"Set {' and '.join(missing)} in the environment or in {secrets_file}.")
+    if wrong := [name for name, value in needed.items() if len(value.split()) != 1]:
+        raise ConfigError(f"Set {' and '.join(wrong)} in the environment or in {secrets_file}, with nothing behind it.")
     return Config(path.parent, telegram_token=token, api_key=key, **settings)
