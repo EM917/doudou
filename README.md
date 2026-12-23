@@ -23,21 +23,19 @@ You send "I called the bank. Tick it off and count the lines." Reading `today.md
 ```
 #2 Approve this call?
 Tool: write_file
+Path: "today.md"
+Writes to: "today.md" (file exists)
 Model: ollama/qwen3.5:9b at 127.0.0.1
 Digest: e23f5b44ce17
 No answer in 300 seconds means no.
-
-path: "today.md"
-writes to: "today.md" (file exists)
-
---- now
-+++ after
-@@ -1,4 +1,4 @@
- # Today
--- [ ] call the bank
-+- [x] call the bank
- - [ ] buy milk
-
+| --- now
+| +++ after
+| @@ -1,4 +1,4 @@
+|  # Today
+| -- [ ] call the bank
+| +- [x] call the bank
+|  - [ ] buy milk
+|  
 (end)
 
         [ Approve ]   [ Deny ]
@@ -49,7 +47,7 @@ You tap Approve, and the file is written. Then a card asks for `wc -l today.md`.
 #3 denied by the owner. Nothing ran.
 ```
 
-Both texts come from a run against the stand-in servers in `tests/`.
+The `|` marks what is quoted from the call, and a message with the model's own words starts with the model's name. So neither can pass for a message from Doudou. Both texts above come from a run against the stand-in servers in `tests/`.
 
 | Command | What it does |
 |---|---|
@@ -78,15 +76,15 @@ You also set each tool in `config.toml`:
 | write a file | `ask`, `off` | `ask` |
 | run a command | `ask`, `off` | `ask` |
 
-The phone can make a tool stricter, never looser. To loosen one you have to be at the computer: edit `config.toml`, delete `data/phone.json` and restart. So someone who gets into your Telegram account cannot switch the questions off.
+The phone can make a tool stricter, never looser. To loosen one you have to be at the computer: edit `config.toml`, delete `data/phone.json` and restart.
 
 **Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`.
 
-**Limit.** Reads do not ask by default, and what is read goes to the model you chose. An approved command can do anything that the runner's user can do, so read the card before you tap.
+**Limit.** Reads do not ask by default, and what is read goes to the model you chose. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. Read the card before you tap.
 
 ### Transparency
 
-**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request to a model is recorded before it leaves, with the model's name and the address it went to.
+**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation to a model is recorded before it leaves, with the model's name and the address it went to.
 
 **Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The tests compare the record with what the stand-in model server received, request by request. Tests: `tests/test_log.py`, `tests/test_records.py`.
 
@@ -106,7 +104,7 @@ The phone can make a tool stricter, never looser. To loosen one you have to be a
 
 **Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. Tests: `tests/test_choices.py`.
 
-**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files.
+**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
 
 ## Who sees what
 
@@ -176,7 +174,7 @@ python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requiremen
 ~/.venvs/doudou/bin/python -m doudou.daemon
 ```
 
-Run like this, an approved command runs as you, with your network. It can read any file you can, including `secrets.env` and the log. The card is then the one thing in between.
+Run like this, an approved command runs as you, with your network. It can read and change any file you can, including `secrets.env`, `config.toml`, the log and the tool settings. The card is then the one thing in between.
 
 **With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
 
@@ -197,6 +195,7 @@ They run the real daemon and a real runner between a fake Telegram and fake mode
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
 - How well a given local model uses the tools has not been tried.
 - A command is stopped after two minutes.
+- Forwarded messages are not read, because someone else wrote them.
 
 ## Similar projects
 
