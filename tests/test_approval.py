@@ -71,6 +71,41 @@ def test_a_restart_denies_what_was_pending(make_rig):
     assert not (rig.workspace / "canary").exists()
 
 
+def test_a_restart_between_the_approval_and_the_run_does_not_run_it(make_rig):
+    rig = make_rig()
+    daemon = rig.spawn_daemon("import os; from doudou.store import Store; Store.start = lambda *_: os._exit(9)\n")
+    card = ask(rig, tool("run_command", command="touch canary"))
+    rig.telegram.tap(card["approve"])
+    assert daemon.wait(timeout=15) == 9
+    assert rig.rows()[0]["decision"] == "approved" and rig.rows()[0]["started"] is None
+    rig.spawn_daemon()
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "expired" in item["text"])
+    rig.telegram.message("/log 1")
+    rig.said("#1 approved, not run")
+    assert not (rig.workspace / "canary").exists()
+
+
+def test_a_newer_card_denies_the_older_one():
+    gate = Gate(2)
+    old, new = gate.open(b"old"), gate.open(b"new")
+    assert gate.wait(old) == "denied: another card replaced it"
+    assert gate.tap(old.button("a")) is None and not old.redeem(b"old")
+    assert gate.tap(new.button("a")) == "approved" and new.redeem(b"new")
+
+
+@pytest.mark.parametrize("change", [
+    lambda data: data.replace("a:", "A:"), lambda data: data + " ", lambda data: data[:-1], lambda data: "",
+    lambda data: "a:" + "0" * 16 + data[18:], lambda data: data[:19] + "0" * 32,
+])
+def test_a_forged_button_does_nothing(rig, change):
+    card = ask(rig, tool("run_command", command="touch canary"))
+    rig.telegram.tap(change(card["approve"]))
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "expired" in item["text"])
+    assert rig.rows()[0]["decision"] is None
+    assert not (rig.workspace / "canary").exists()
+
+
 def test_a_tap_by_another_user_does_nothing(rig):
     card = ask(rig, tool("run_command", command="touch canary"))
     rig.telegram.tap(card["approve"], sender=STRANGER)

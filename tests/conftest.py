@@ -84,8 +84,10 @@ class Rig:
         self.polling = threading.Thread(target=poll, daemon=True)
         self.polling.start()
 
-    def spawn_daemon(self):
-        return self.start([sys.executable, "-c", SPAWN, str(self.config_file), self.telegram.url, self.model.url])
+    def spawn_daemon(self, before=""):
+        """Start the daemon as a process. `before` is code that runs in it ahead of the daemon."""
+        return self.start([sys.executable, "-c", before + SPAWN, str(self.config_file), self.telegram.url,
+                           self.model.url])
 
     def card(self, after=0):
         """Wait for an approval card. Return it with what the owner sees, its button data and where the next one starts."""

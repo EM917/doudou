@@ -1,6 +1,8 @@
 """The runner knows the workspace and nothing else, and stays inside it."""
 import ast
+import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -69,6 +71,68 @@ def test_paths_outside_the_workspace_are_refused(folder, path):
         assert reply == {"ok": False, "text": "Refused: the path is outside the workspace."}
     assert sorted(folder.parent.rglob("*")) == before
     assert (folder.parent / "outside.txt").read_text() == "outside"
+
+
+@pytest.mark.parametrize("swap", ["folder", "file"])
+def test_a_link_swapped_in_after_the_check_does_not_lead_outside(folder, monkeypatch, swap):
+    outside = folder.parent / "elsewhere"
+    outside.mkdir()
+    (outside / "x").write_text("outside")
+    (folder / "sub").mkdir()
+    (folder / "sub" / "x").write_text("inside")
+    expect, _ = runner.current(folder, "sub/x")
+    real = runner.resolve
+
+    def resolve_then_swap(root, path):
+        target = real(root, path)
+        if swap == "folder":
+            (folder / "sub").rename(folder / "was")
+            (folder / "sub").symlink_to(outside)
+        else:
+            (folder / "sub" / "x").unlink()
+            (folder / "sub" / "x").symlink_to(outside / "x")
+        monkeypatch.setattr(runner, "resolve", real)
+        return target
+
+    for request in ({"tool": "read_file", "args": {"path": "sub/x"}},
+                    {"tool": "write_file", "args": {"path": "sub/x", "content": "changed"}, "expect": expect}):
+        monkeypatch.setattr(runner, "resolve", resolve_then_swap)
+        reply = runner.execute(folder, request, None)
+        assert reply["ok"] is False and "outside" not in reply["text"].removeprefix("Refused: the path is outside")
+        assert (outside / "x").read_text() == "outside"
+        if swap == "folder":  # put it back for the second request
+            (folder / "sub").unlink()
+            (folder / "was").rename(folder / "sub")
+        else:
+            (folder / "sub" / "x").unlink()
+            (folder / "sub" / "x").write_text("inside")
+
+
+def test_a_new_file_does_not_replace_one_that_appeared(folder):
+    expect, _ = runner.current(folder, "a/new.txt")
+    (folder / "a").mkdir()
+    (folder / "a" / "new.txt").write_text("someone else's")
+    reply = runner.execute(folder, {"tool": "write_file", "args": {"path": "a/new.txt", "content": "x"},
+                                    "expect": expect}, None)
+    assert "the file changed after the card was shown" in reply["text"]
+    assert (folder / "a" / "new.txt").read_text() == "someone else's"
+
+
+@pytest.mark.parametrize("request_", [
+    {"tool": "run_command", "args": {"command": "touch canary"}},
+    {"tool": "write_file", "args": {"path": "canary", "content": "x"}, "expect": {"target": "canary", "sha256": None}},
+])
+def test_a_request_whose_sender_is_gone_does_not_run(rig, request_):
+    """The daemon can stop or die while the runner is busy, with an approved call still in the queue."""
+    rig.runner.send_signal(signal.SIGSTOP)
+    with socket.socket(socket.AF_UNIX) as daemon:
+        daemon.connect(str(rig.home / "run/runner.sock"))
+        daemon.sendall(json.dumps(request_).encode() + b"\n")
+    rig.runner.send_signal(signal.SIGCONT)
+    rig.model.will(tool("read_file", path="canary"))  # the runner takes one request at a time, so this comes after
+    rig.telegram.message("go")
+    rig.said("ok")
+    assert not (rig.workspace / "canary").exists()
 
 
 def test_the_agent_gets_the_refusal_without_a_card(rig):

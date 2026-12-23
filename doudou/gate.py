@@ -33,6 +33,7 @@ class Gate:
 
     def open(self, payload):
         with self.lock:
+            self.settle("denied: another card replaced it")
             self.pending = Approval(payload, self.seconds)
             return self.pending
 

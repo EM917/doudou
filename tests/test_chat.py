@@ -123,6 +123,16 @@ def test_a_message_during_a_task_does_not_start_another(rig):
     assert len(rig.model.requests) == 1
 
 
+def test_an_update_that_telegram_repeats_is_handled_once(rig, monkeypatch):
+    real = rig.daemon.phone.updates
+    monkeypatch.setattr(rig.daemon.phone, "updates", lambda offset: [u for u in real(offset) for _ in range(2)])
+    rig.telegram.message("/model")
+    rig.said("Model:")
+    rig.telegram.message("/log")
+    rig.said("Last tool calls.")
+    assert len([item for item in rig.telegram.sent if "Model:" in item["text"]]) == 1
+
+
 def test_a_rate_limited_message_is_sent_again(rig):
     rig.telegram.failing["sendMessage"] = [(429, {"parameters": {"retry_after": 1}})]
     rig.telegram.message("/model")

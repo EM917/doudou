@@ -7,6 +7,7 @@ daemon's job.
 
 Usage: python runner.py WORKSPACE SOCKET
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -29,22 +30,36 @@ class Refused(Exception):
     pass
 
 
-def inside(root, path):
-    """Resolve '..' and symlinks, then refuse anything that left the workspace."""
+def resolve(root, path):
+    """Follow '..' and symlinks, and refuse anything that left the workspace."""
     target = Path(os.path.realpath(root / path))
     if not target.is_relative_to(root):
         raise Refused("Refused: the path is outside the workspace.")
+    if target == root:
+        raise Refused("Refused: not a regular file.")
     return target
 
 
-def read_bytes(target, limit):
-    """Return (first bytes, full size). Non-blocking, so a named pipe cannot hang the runner."""
-    fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with open(fd, "rb") as file:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise Refused("Refused: not a regular file.")
-        return file.read(limit), info.st_size
+def open_below(root, target, flags, make_folders=False):
+    """Open a resolved path one folder at a time and follow no symlink, so that a folder swapped for a link
+    after the check cannot lead outside. Non-blocking, so that a named pipe cannot hang the runner."""
+    *folders, name = target.relative_to(root).parts
+    here = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for folder in folders:
+            if make_folders:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(folder, dir_fd=here)
+            deeper = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=here)
+            os.close(here)
+            here = deeper
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=here)
+    finally:
+        os.close(here)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Refused("Refused: not a regular file.")
+    return open(fd, "rb" if flags == os.O_RDONLY else "r+b")
 
 
 def cut_note(shown, total):
@@ -52,7 +67,8 @@ def cut_note(shown, total):
 
 
 def read_file(root, path):
-    data, size = read_bytes(inside(root, path), OUTPUT_BYTES)
+    with open_below(root, resolve(root, path), os.O_RDONLY) as file:
+        data, size = file.read(OUTPUT_BYTES), os.fstat(file.fileno()).st_size
     if b"\0" in data:
         raise Refused("Refused: not a text file.")
     return data.decode("utf-8", "replace") + cut_note(len(data), size)
@@ -60,28 +76,36 @@ def read_file(root, path):
 
 def current(root, path):
     """What a write would replace. The daemon shows it, and write_file checks it again."""
-    target = inside(root, path)
+    target = resolve(root, path)
+    expect = {"target": str(target.relative_to(root)), "sha256": None}
     try:
-        data, size = read_bytes(target, FILE_BYTES)
+        with open_below(root, target, os.O_RDONLY) as file:
+            data = file.read(FILE_BYTES + 1)
     except FileNotFoundError:
-        return {"target": str(target.relative_to(root)), "sha256": None}, ""
-    if size > FILE_BYTES:
+        return expect, ""
+    if len(data) > FILE_BYTES:
         raise Refused(f"Refused: write_file does not replace files over {FILE_BYTES} bytes.")
+    expect["sha256"] = hashlib.sha256(data).hexdigest()
     try:
-        text = data.decode("utf-8")
+        return expect, data.decode("utf-8")
     except UnicodeDecodeError:
-        text = None
-    return {"target": str(target.relative_to(root)), "sha256": hashlib.sha256(data).hexdigest()}, text
+        return expect, None
 
 
 def write_file(root, path, content, expect):
-    if current(root, path)[0] != expect:
-        raise Refused("Refused: the file changed after the card was shown. Nothing was written.")
-    target = inside(root, path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    data = content.encode("utf-8")
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with open(fd, "wb") as file:
+    changed = Refused("Refused: the file changed after the card was shown. Nothing was written.")
+    target, new, data = resolve(root, path), expect["sha256"] is None, content.encode("utf-8")
+    if str(target.relative_to(root)) != expect["target"]:
+        raise changed
+    try:
+        file = open_below(root, target, os.O_RDWR | (os.O_CREAT | os.O_EXCL if new else 0), make_folders=new)
+    except (FileExistsError, FileNotFoundError):
+        raise changed from None
+    with file:
+        if not new and hashlib.sha256(file.read()).hexdigest() != expect["sha256"]:
+            raise changed
+        file.seek(0)
+        file.truncate()
         file.write(data)
     return f"Wrote {len(data)} bytes to {expect['target']}."
 
@@ -160,7 +184,8 @@ def serve(workspace, socket_path):
                 try:
                     with daemon.makefile("rb") as lines:
                         line = lines.readline()
-                    if line.endswith(b"\n"):
+                    hung_up = select.select([daemon], [], [], 0)[0]  # /stop, or the daemon died: then run nothing
+                    if line.endswith(b"\n") and not hung_up:
                         reply = execute(root, json.loads(line), daemon)
                         daemon.sendall(json.dumps(reply).encode() + b"\n")
                 except OSError:  # the daemon hung up; there is nobody to answer

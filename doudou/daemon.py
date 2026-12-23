@@ -54,6 +54,8 @@ class Daemon:
                 time.sleep(5)
                 continue
             for update in updates:
+                if update["update_id"] < offset:  # a repeat
+                    continue
                 offset = update["update_id"] + 1
                 try:
                     self.handle(update)
