@@ -19,7 +19,7 @@ class Approval:
         return f"{verb}:{self.nonce}:{self.digest[:32]}"  # Telegram allows 64 bytes
 
     def redeem(self, payload):
-        """True once, and for the approved bytes alone. Nothing may run without it."""
+        """True once, and for the approved bytes alone. A call that asks may not run without it."""
         fits = self.decision == "approved" and hashlib.sha256(payload).hexdigest() == self.digest
         self.decision = "used"
         return fits

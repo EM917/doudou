@@ -2,7 +2,7 @@
 
 Run an agent on your own machine from your phone. No file is changed and no command runs until you approve the exact call.
 
-You pick the model and set what each tool may do. Every step is written down on your computer, where you can look at it, export it or erase it.
+You pick the model and set what each tool may do. Every tool call and every request to a model is written down on your computer, where you can look at it, export it or erase it.
 
 **Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers, not yet with a real bot or a real model. The container setup has not run anywhere yet; it is waiting for CI.
 
@@ -10,11 +10,11 @@ You pick the model and set what each tool may do. Every step is written down on 
 
 You are out, and something on your computer needs doing: find a line in your notes, tick off a task, run a script. An agent could do it. But then you have to choose what to give up. Either your files go to someone else's cloud, or an agent runs on your machine and you find out later what it did.
 
-Doudou is for people who want neither. It runs on a machine you control and talks to you through a Telegram bot that you create. Before it changes a file or runs a command, your phone shows you the exact call and waits.
+Doudou is for people who want neither. With a local model, no AI company sees your files; a cloud model sees the ones the agent reads. It runs on a machine you control and talks to you through a Telegram bot that you create. Before it changes a file or runs a command, your phone shows you the exact call and waits.
 
 I started Doudou for a smaller reason: every AI app I tried forgot me. None of them knew who I was, what I was working on that week, or what I had asked the day before. That goal is still here in a plain form. Write a file called `ABOUT.md` in the workspace folder, and Doudou is told to read it at the start of each conversation. It is your file, so you can change or delete it at any time.
 
-v1 ran Claude Code with permission prompts turned off, so nothing asked me before it acted. v2 is a rewrite around that question.
+v1 ran Claude Code with `--dangerously-skip-permissions`, so nothing asked me before it acted. Its rules were in a `CLAUDE.md` file. Wherever such a file is kept, it is a reminder to the model and not a boundary. The agent could also read its own bot token. So v2 asks before a change or a command runs, and runs it in a separate process that is not given the keys.
 
 ## What you see on the phone
 
@@ -92,15 +92,15 @@ The phone can make a tool stricter, never looser. To loosen one you have to be a
 
 ### Data ownership
 
-**Promise.** The log and the record of requests are kept in `data/` on your machine and nowhere else. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after a second tap.
+**Promise.** The log and the record of requests are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
 
-**Check it.** Run `/export` and open the files in `data/exports/`. Run `/delete`, then search the `data/` folder for something you said. Tests: `tests/test_records.py`.
+**Check it.** Run `/export` and open the files in `data/exports/`. Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`.
 
-**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. The model's last reply in a conversation is not in the records, because it was never part of a later request; you have it in Telegram.
+**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram.
 
 ### Privacy
 
-**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so nothing you said to a local model is passed on to a cloud one.
+**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model.
 
 **Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. Tests: `tests/test_choices.py`.
 
@@ -111,12 +111,12 @@ The phone can make a tool stricter, never looser. To loosen one you have to be a
 | | Telegram | A cloud model's provider | Your machine |
 |---|---|---|---|
 | Your messages and the replies | yes | yes | yes |
-| File contents | when a card, a reply, `/log 12` or `/sent 12` shows them | when the agent reads the file | yes |
+| File contents | when a card, a reply, `/log` or `/sent` shows them | when the agent reads the file | yes |
 | Commands and file changes | yes, on the card | yes, the model wrote them | yes |
-| Command output | when a reply or `/log 12` shows it | yes | yes |
+| Command output | when a reply, `/log` or `/sent` shows it | yes | yes |
 | The log and the record of requests | what `/log` and `/sent` show | no | yes |
-| Bot token | yes, it is their token | no | the daemon, not the runner |
-| API key | no | yes, it is their key | the daemon, not the runner |
+| Bot token | yes, it is their token | no | the daemon; without Docker, also an approved command |
+| API key | no | yes, it is their key | the daemon; without Docker, also an approved command |
 
 With an `ollama/...` model, the middle column is empty: requests go to Ollama on your machine. Telegram keeps cloud chats on its servers. For the Claude API, see [how long Anthropic keeps data](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
@@ -128,7 +128,7 @@ phone, Telegram
       v
 +-- your machine ---------------------------------------------+
 |  daemon: secrets, records, approvals                        | ---> the model you chose
-|      |  passes on the approved bytes and nothing else       |      (Claude, or Ollama here)
+|      |  passes on reads, and the bytes you approved         |      (Claude, or Ollama here)
 |      v                                                      |
 |  runner: the workspace folder; no secrets, and no network   |
 |          when it runs in its container                      |
@@ -139,9 +139,9 @@ The program is in `doudou/`, small enough for one person to read in one go. Star
 
 ## Quick start
 
-You need Python 3.11 or newer on macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/).
+You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need Docker, or Python 3.11 or newer to run without it.
 
-1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token.
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with v1, send `/revoke` instead and take the new token. Do not reuse the old one: the v1 agent could read it.
 2. Get the code and make your settings:
 
    ```bash
@@ -152,9 +152,9 @@ You need Python 3.11 or newer on macOS or Linux, a Telegram account, and either 
    mkdir -p workspace run data
    ```
 
-3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models in `config.toml`.
+3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models in `config.toml`, and set `allowed_user_id = 1` for now.
 4. Start it, in one of the two ways below.
-5. To find your Telegram user id, set `allowed_user_id = 1`, start Doudou and send your bot a message. The daemon prints `dropped an update from user id ...`. Put that number in `config.toml` and restart.
+5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
 **With Docker** (recommended, not run yet). The runner gets no network, no secrets and no view of the log.
 
@@ -210,6 +210,6 @@ Doudou has fewer features than any of them, and its log is not hash-chained or s
 
 ## v1
 
-The scripts that kept v1 going are in [`v1/`](v1/), with the issues found in them.
+The scripts for v1 are in [`v1/`](v1/), with the issues found in them. The fixes came after the shutdown and never ran on a server.
 
 MIT License. See [LICENSE](LICENSE).

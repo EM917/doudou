@@ -1,4 +1,4 @@
-"""The agent: a tool loop on the Messages API in which every call is logged, and gated, before it runs."""
+"""The agent: a tool loop on the Messages API. It logs every call first, and asks before a change or a command runs."""
 import difflib
 import json
 
