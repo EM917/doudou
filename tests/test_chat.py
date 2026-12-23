@@ -93,6 +93,7 @@ def test_stop_denies_the_pending_call(rig):
     assert [row["decision"] for row in rig.rows()] == ["denied: stopped by the owner"] * 2
     assert not any(rig.workspace.iterdir())
     assert len(rig.model.requests) == 1
+    assert sum(bool(item.get("reply_markup")) for item in rig.telegram.sent) == 1  # no card for the second call
     rig.telegram.message("next")  # the conversation is still usable, with a result for every call
     rig.model.wait_for_requests(2)
     results = rig.model.requests[1]["messages"][-2]["content"]
