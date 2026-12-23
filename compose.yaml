@@ -1,0 +1,38 @@
+# Both containers run as your own user id, so that they can open files with mode 600.
+# Before the first start: echo "DOUDOU_UID=$(id -u)" > .env
+
+services:
+  daemon:  # holds the secrets, the log and the approval gate; talks to Telegram and the model API
+    build: {context: ., target: daemon}
+    user: "${DOUDOU_UID:?see the top of compose.yaml}:${DOUDOU_UID}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on: [runner]
+    volumes:
+      - ./config.toml:/doudou/config.toml:ro
+      - ./secrets.env:/doudou/secrets.env:ro
+      - ./data:/doudou/data
+      - socket:/doudou/run
+
+  runner:  # executes the tools; has the workspace, the socket and no network
+    build: {context: ., target: runner}
+    user: "${DOUDOU_UID}:${DOUDOU_UID}"
+    network_mode: none
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 1g
+    tmpfs: [/tmp]
+    volumes:
+      - ./workspace:/workspace
+      - socket:/run/doudou
+
+volumes:
+  socket:  # in memory, and open to that one user id
+    driver_opts: {type: tmpfs, device: tmpfs, o: "uid=${DOUDOU_UID},mode=0700"}

@@ -1,0 +1,135 @@
+"""Who is heard, the commands, and what goes out to Telegram."""
+import functools
+import os
+import sys
+import time
+
+from conftest import wait_until
+from fakes import OWNER, STRANGER, text, tool
+
+from doudou import daemon
+from doudou.phone import Phone, TelegramError
+
+
+def test_other_people_and_groups_are_dropped(rig):
+    rig.telegram.message("run something", sender=STRANGER)
+    rig.telegram.message("/log", sender=STRANGER)
+    rig.telegram.message("hello from a group", sender=OWNER, chat=-100)
+    rig.telegram.push(message={"message_id": 1, "chat": {"id": OWNER}, "text": "no sender"})
+    rig.telegram.push(edited_message={"message_id": 1, "from": {"id": OWNER}, "chat": {"id": OWNER}, "text": "x"})
+    rig.telegram.message("hello")
+    rig.said("ok")
+    assert len(rig.model.requests) == 1
+    assert rig.model.requests[0]["messages"] == [{"role": "user", "content": "hello"}]
+    assert len(rig.telegram.sent) == 1
+
+
+def test_everything_is_sent_to_the_owner_without_link_previews(rig):
+    rig.model.will(text("see https://example.com/?q=notes"))
+    rig.telegram.message("hello")
+    message = rig.said("example.com")
+    assert message["chat_id"] == OWNER
+    assert message["link_preview_options"] == {"is_disabled": True}
+
+
+def test_a_long_reply_arrives_whole(rig):
+    rig.model.will(text("word " * 2000))
+    rig.telegram.message("hello")
+    assert rig.telegram.wait(lambda item: item["document"])["document"].count("word ") == 2000
+
+
+def test_the_conversation_continues_until_start(rig):
+    rig.telegram.message("one")
+    rig.said("ok")
+    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.telegram.message("two")
+    rig.model.wait_for_requests(2)
+    assert [m["role"] for m in rig.model.requests[1]["messages"]] == ["user", "assistant", "user"]
+    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.telegram.message("/start")
+    rig.said("New conversation.")
+    rig.telegram.message("three")
+    rig.model.wait_for_requests(3)
+    assert [m["content"] for m in rig.model.requests[2]["messages"]] == ["three"]
+
+
+def test_model_command(rig):
+    rig.telegram.message("/model")
+    assert "Model: test-model\nRequests go to: 127.0.0.1" in rig.said("Model:")["text"]
+
+
+def test_stop_denies_the_pending_call(rig):
+    rig.model.will(tool("run_command", command="touch one"), tool("run_command", command="touch two"))
+    rig.telegram.message("go")
+    card = rig.card()
+    rig.telegram.message("/stop")
+    rig.said("#1 denied: stopped by the owner. Nothing ran.")
+    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery")
+    assert [row["decision"] for row in rig.rows()] == ["denied: stopped by the owner"] * 2
+    assert not any(rig.workspace.iterdir())
+    assert len(rig.model.requests) == 1
+    rig.telegram.message("next")  # the conversation is still usable, with a result for every call
+    rig.model.wait_for_requests(2)
+    results = rig.model.requests[1]["messages"][-2]["content"]
+    assert [result["type"] for result in results] == ["tool_result"] * 2
+
+
+def test_stop_kills_the_running_command(rig):
+    rig.model.will(tool("run_command", command="touch started; sleep 2; touch finished"))
+    rig.telegram.message("go")
+    rig.telegram.tap(rig.card()["approve"])
+    wait_until((rig.workspace / "started").exists)
+    rig.telegram.message("/stop")
+    rig.said("Stopped by the owner while it ran.")
+    time.sleep(2.5)
+    assert not (rig.workspace / "finished").exists()
+
+
+def test_a_message_during_a_task_does_not_start_another(rig):
+    rig.model.will(tool("run_command", command="true"))
+    rig.telegram.message("go")
+    rig.card()
+    rig.telegram.message("and this")
+    rig.said("Still working on your last message.")
+    assert len(rig.model.requests) == 1
+
+
+def test_a_rate_limited_message_is_sent_again(rig):
+    rig.telegram.failing["sendMessage"] = [(429, {"parameters": {"retry_after": 1}})]
+    rig.telegram.message("/model")
+    rig.said("Model: test-model")
+
+
+def test_a_rejected_bot_token_ends_the_daemon(make_rig):
+    rig = make_rig()
+    rig.telegram.closed = True  # it now answers 401
+    assert rig.spawn_daemon().wait(timeout=20) == 1
+
+
+def test_the_real_entry_point(make_rig, monkeypatch):
+    """main() with the two addresses pointed at the fakes; the log it creates is for this user alone."""
+    rig = make_rig()
+    monkeypatch.setattr(daemon, "Phone", functools.partial(Phone, api=rig.telegram.url))
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", rig.model.url)
+    monkeypatch.setattr(sys, "argv", ["daemon", str(rig.config_file)])
+    before = os.umask(0o022)
+    try:
+        rig.poll_in_background(daemon.main)
+        rig.telegram.message("hello")
+        rig.said("ok")
+    finally:
+        os.umask(before)
+    assert rig.model.requests[0]["model"] == "test-model"
+    assert (rig.home / "data").stat().st_mode & 0o777 == 0o700
+    assert (rig.home / "data" / "log.db").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_telegram_error_does_not_show_the_token():
+    phone = Phone("123:very-hidden", OWNER, api="http://127.0.0.1:1")
+    try:
+        phone.updates(0)
+        raise AssertionError("expected an error")
+    except TelegramError as error:
+        assert "very-hidden" not in f"{error!r} {error} {error.__cause__!r}"

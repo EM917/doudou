@@ -1,0 +1,229 @@
+"""Nothing changes and no command runs without a valid Approve, and what runs is what was shown."""
+import hashlib
+import json
+import time
+
+import pytest
+from conftest import wait_until
+from fakes import STRANGER, text, tool
+
+from doudou.gate import Gate
+
+
+def ask(rig, *calls):
+    rig.model.will(*calls)
+    rig.telegram.message("please")
+    return rig.card()
+
+
+def test_approve_runs_the_command(rig):
+    card = ask(rig, tool("run_command", command="touch canary"))
+    assert not (rig.workspace / "canary").exists()
+    rig.telegram.tap(card["approve"])
+    rig.said("#1 approved. exit code 0")
+    assert (rig.workspace / "canary").exists()
+
+
+def test_deny_means_it_never_ran(rig):
+    card = ask(rig, tool("run_command", command="touch canary"))
+    rig.telegram.tap(card["deny"])
+    rig.said("#1 denied by the owner. Nothing ran.")
+    rig.said("ok")
+    assert not (rig.workspace / "canary").exists()
+    row = rig.rows()[0]
+    assert row["decision"] == "denied by the owner"
+    assert row["started"] is None and row["finished"] is None
+    assert rig.model.results()[0]["is_error"]
+
+
+def test_no_answer_means_no(make_rig):
+    rig = make_rig(timeout=1)
+    rig.start_daemon()
+    card = ask(rig, tool("run_command", command="touch canary"))
+    rig.said("#1 denied: no answer in time. Nothing ran.")
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "expired" in item["text"])
+    assert not (rig.workspace / "canary").exists()
+    assert rig.rows()[0]["started"] is None
+
+
+def test_a_tap_after_the_deadline_is_refused_even_if_the_timer_was_asleep():
+    gate = Gate(1000)
+    approval = gate.open(b"call")
+    approval.expires = time.time() - 1
+    assert gate.tap(approval.button("a")) is None
+    assert gate.wait(approval) == "denied: no answer in time"
+
+
+def test_a_restart_denies_what_was_pending(make_rig):
+    rig = make_rig()
+    daemon = rig.spawn_daemon()
+    card = ask(rig, tool("run_command", command="touch canary"))
+    daemon.kill()
+    daemon.wait()
+    assert rig.rows()[0]["decision"] is None
+    rig.spawn_daemon()
+    rig.said("Now denied, and never run: #1")
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "expired" in item["text"])
+    row = rig.rows()[0]
+    assert row["decision"] == "denied: the daemon restarted" and row["started"] is None
+    assert not (rig.workspace / "canary").exists()
+
+
+def test_a_tap_by_another_user_does_nothing(rig):
+    card = ask(rig, tool("run_command", command="touch canary"))
+    rig.telegram.tap(card["approve"], sender=STRANGER)
+    rig.telegram.message("/model")  # handled after the tap
+    rig.said("Requests go to")
+    assert rig.rows()[0]["decision"] is None
+    assert not (rig.workspace / "canary").exists()
+    assert not [item for item in rig.telegram.sent if item["method"] == "answerCallbackQuery"]
+
+
+def test_a_second_tap_does_not_run_it_again(rig):
+    card = ask(rig, tool("run_command", command="echo ran >> count"))
+    rig.telegram.tap(card["approve"])
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "already used" in item["text"])
+    rig.said("ok")
+    assert (rig.workspace / "count").read_text() == "ran\n"
+
+
+def test_an_old_approve_does_not_approve_the_next_card(rig):
+    command = tool("run_command", command="echo ran >> count")
+    first = ask(rig, command)
+    rig.model.will(command)
+    rig.telegram.tap(first["deny"])
+    second = rig.card(after=first["next"])
+    rig.telegram.tap(first["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "already used" in item["text"])
+    assert rig.rows()[1]["decision"] is None
+    assert not (rig.workspace / "count").exists()
+    assert second["approve"] != first["approve"]
+
+
+def test_redeem_works_once_and_for_the_shown_bytes_alone():
+    gate = Gate(1000)
+    for payload, times in ((b"shown", [True, False]), (b"other", [False, False])):
+        approval = gate.open(b"shown")
+        gate.tap(approval.button("a"))
+        assert [approval.redeem(payload) for _ in times] == times
+    denied = gate.open(b"shown")
+    gate.tap(denied.button("d"))
+    assert not denied.redeem(b"shown")
+
+
+def test_what_runs_is_what_the_card_showed(rig, monkeypatch):
+    """Change the call object while the card waits: the bytes sent to the runner stay those that were shown."""
+    from doudou import agent
+    sent, blocks = [], []
+    real_call, real_run = agent.call_runner, rig.daemon.agent.run_tool
+    monkeypatch.setattr(agent, "call_runner", lambda path, payload, cancel: sent.append(payload) or
+                        real_call(path, payload, cancel))
+    monkeypatch.setattr(rig.daemon.agent, "run_tool", lambda block, cancel: blocks.append(block) or
+                        real_run(block, cancel))
+    card = ask(rig, tool("run_command", command="echo shown"))
+    blocks[0].input["command"] = "touch canary"
+    rig.telegram.tap(card["approve"])
+    rig.said("#1 approved")
+    assert "echo shown" in card["text"]
+    assert json.loads(sent[0])["args"] == {"command": "echo shown"}
+    assert hashlib.sha256(sent[0]).hexdigest() == rig.rows()[0]["digest"]
+    assert rig.rows()[0]["digest"][:12] in card["text"]
+    assert not (rig.workspace / "canary").exists()
+
+
+def test_the_card_names_tool_arguments_model_and_host(rig):
+    card = ask(rig, tool("run_command", command="cat a && b < c > d"))
+    assert "Tool: run_command" in card["text"]
+    assert "Model: test-model at 127.0.0.1" in card["text"]
+    assert "command:\ncat a && b < c > d" in card["shown"]
+
+
+def test_a_long_command_is_sent_whole_as_a_file(rig):
+    command = "echo start\n" + "\n".join(f"echo {n}" for n in range(2000)) + "\ntouch last-line"
+    card = ask(rig, tool("run_command", command=command))
+    assert card["method"] == "sendDocument"
+    assert f"command:\n{command}" in card["document"]
+    assert "The full text is in this file." in card["caption"] and "Tool: run_command" in card["caption"]
+    rig.telegram.tap(card["approve"])
+    rig.said("#1 approved")
+    assert (rig.workspace / "last-line").exists()
+
+
+@pytest.mark.parametrize("extra, method", [(0, "sendMessage"), (1, "sendDocument")])
+def test_the_switch_to_a_file_is_exactly_at_the_limit(extra, method):
+    from doudou.phone import MESSAGE_UNITS, Phone
+    phone, calls = Phone("t", 1), []
+    phone.call = lambda name, params, file=None: calls.append((name, params, file)) or {"message_id": 1}
+    phone.send("top", "\N{GRINNING FACE}" * ((MESSAGE_UNITS - 4) // 2) + "x" * extra)  # an emoji counts as two
+    assert calls[0][0] == method
+
+
+def test_hidden_characters_are_made_visible(rig):
+    card = ask(rig, tool("run_command", command="echo \u202egnp.exe\u200b"))
+    assert "echo <U+202E>gnp.exe<U+200B>" in card["shown"]
+    assert "Hidden or unusual characters" in card["text"]
+
+
+def test_if_the_card_cannot_be_sent_nothing_runs(rig):
+    rig.telegram.failing["sendMessage"] = [(400, {})]
+    rig.model.will(tool("run_command", command="touch canary"))
+    rig.telegram.message("please")
+    wait_until(lambda: rig.rows() and rig.rows()[0]["decision"])
+    assert rig.rows()[0]["decision"] == "denied: the card could not be sent"
+    assert rig.rows()[0]["started"] is None
+    assert not (rig.workspace / "canary").exists()
+
+
+def test_a_write_shows_a_diff_and_waits(rig):
+    (rig.workspace / "notes.txt").write_text("one\ntwo\nthree\n")
+    card = ask(rig, tool("write_file", path="notes.txt", content="one\n2\nthree"))
+    assert "(file exists)" in card["text"]
+    for line in ("-two", "+2", " three", "-"):
+        assert line in card["shown"].split("\n")
+    assert (rig.workspace / "notes.txt").read_text() == "one\ntwo\nthree\n"
+    rig.telegram.tap(card["approve"])
+    rig.said("#1 approved. Wrote 11 bytes to notes.txt.")
+    assert (rig.workspace / "notes.txt").read_text() == "one\n2\nthree"
+
+
+def test_a_new_file_is_shown_whole(rig):
+    card = ask(rig, tool("write_file", path="new/file.txt", content="all of it\n"))
+    assert "(new file)" in card["text"] and "all of it" in card["text"]
+    rig.telegram.tap(card["approve"])
+    rig.said("#1 approved")
+    assert (rig.workspace / "new/file.txt").read_text() == "all of it\n"
+
+
+def test_a_file_that_changed_after_the_card_is_not_overwritten(rig):
+    (rig.workspace / "notes.txt").write_text("old")
+    card = ask(rig, tool("write_file", path="notes.txt", content="new"))
+    (rig.workspace / "notes.txt").write_text("edited meanwhile")
+    rig.telegram.tap(card["approve"])
+    rig.said("the file changed after the card was shown")
+    assert (rig.workspace / "notes.txt").read_text() == "edited meanwhile"
+
+
+def test_reads_run_without_asking_and_are_logged(rig):
+    (rig.workspace / "ABOUT.md").write_text("I am the owner.")
+    rig.model.will(tool("read_file", path="ABOUT.md"))
+    rig.telegram.message("who am I?")
+    rig.said("ok")
+    assert rig.model.results()[0]["content"] == "I am the owner."
+    assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
+    row = rig.rows()[0]
+    assert row["decision"] == "read, not asked" and row["result"] == "I am the owner."
+
+
+def test_each_call_in_one_reply_gets_its_own_card(rig):
+    first = ask(rig, text("Two steps."), tool("run_command", command="touch one"),
+                tool("run_command", command="touch two"))
+    rig.telegram.tap(first["approve"])
+    second = rig.card(after=first["next"])
+    rig.telegram.tap(second["deny"])
+    rig.said("#2 denied by the owner")
+    rig.said("ok")
+    assert (rig.workspace / "one").exists() and not (rig.workspace / "two").exists()
+    assert [result["is_error"] for result in rig.model.results()] == [False, True]
