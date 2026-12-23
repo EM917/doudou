@@ -2,10 +2,13 @@
 import ast
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
 import sys
+import time
+import types
 
 import pytest
 from conftest import RUNNER, wait_until
@@ -83,8 +86,8 @@ def test_a_link_swapped_in_after_the_check_does_not_lead_outside(folder, monkeyp
     expect, _ = runner.current(folder, "sub/x")
     real = runner.resolve
 
-    def resolve_then_swap(root, path):
-        target = real(root, path)
+    def resolve_then_swap(root, path, expect=None):
+        target = real(root, path, expect)
         if swap == "folder":
             (folder / "sub").rename(folder / "was")
             (folder / "sub").symlink_to(outside)
@@ -100,6 +103,7 @@ def test_a_link_swapped_in_after_the_check_does_not_lead_outside(folder, monkeyp
         reply = runner.execute(folder, request, None)
         assert reply["ok"] is False and "outside" not in reply["text"].removeprefix("Refused: the path is outside")
         assert (outside / "x").read_text() == "outside"
+        assert not list(folder.rglob(".doudou-*"))
         if swap == "folder":  # put it back for the second request
             (folder / "sub").unlink()
             (folder / "was").rename(folder / "sub")
@@ -116,6 +120,42 @@ def test_a_new_file_does_not_replace_one_that_appeared(folder):
                                     "expect": expect}, None)
     assert "the file changed after the card was shown" in reply["text"]
     assert (folder / "a" / "new.txt").read_text() == "someone else's"
+
+
+def write(folder, path, content):
+    args, expect = {"path": path, "content": content}, runner.current(folder, path)[0]
+    return runner.execute(folder, {"tool": "write_file", "args": args, "expect": expect}, None)
+
+
+def test_a_write_that_fails_half_way_keeps_the_old_file(folder):
+    (folder / "notes").write_text("years of notes\n")
+    script = ("import json, resource, sys\nfrom pathlib import Path\nfrom doudou import runner\n"
+              "folder = Path(sys.argv[1])\nexpect, _ = runner.current(folder, sys.argv[2])\n"
+              "resource.setrlimit(resource.RLIMIT_FSIZE, (20, 20))\n"  # stands in for a full disk
+              "args = {'path': sys.argv[2], 'content': 'x' * 500}\n"
+              "print(json.dumps(runner.execute(folder, {'tool': 'write_file', 'args': args, 'expect': expect}, None)))")
+    before = sorted(folder.iterdir())
+    for name in ("notes", "new"):
+        done = subprocess.run([sys.executable, "-c", script, str(folder), name], cwd=RUNNER.parent.parent,
+                              capture_output=True, text=True, timeout=20)
+        assert json.loads(done.stdout)["text"].startswith("Failed: ")
+    assert (folder / "notes").read_text() == "years of notes\n"
+    assert sorted(folder.iterdir()) == before
+
+
+def test_a_write_changes_one_name_and_keeps_the_mode(folder):
+    """A second name for the same file can be outside the workspace."""
+    os.link(folder.parent / "outside.txt", folder / "same")
+    (folder / "same").chmod(0o750)
+    assert write(folder, "same", "new")["ok"]
+    assert (folder / "same").read_text() == "new" and (folder / "same").stat().st_mode & 0o777 == 0o750
+    assert (folder.parent / "outside.txt").read_text() == "outside"
+
+
+def test_a_read_only_file_is_not_replaced(folder):
+    (folder / "real.txt").chmod(0o444)
+    assert write(folder, "real.txt", "new") == {"ok": False, "text": "Failed: Permission denied"}
+    assert (folder / "real.txt").read_text() == "inside" and not list(folder.glob(".doudou-*"))
 
 
 @pytest.mark.parametrize("request_", [
@@ -186,3 +226,28 @@ def test_a_background_child_is_ended_with_its_command(folder):
         except ProcessLookupError:
             return True
     wait_until(gone, seconds=5)
+
+
+def test_the_last_output_before_the_end_is_not_lost(folder, monkeypatch):
+    """A command can write and end between two looks at it. Here that moment is made longer."""
+    def slow(*args):
+        ready = select.select(*args)
+        if not ready[0]:
+            time.sleep(0.5)
+        return ready
+    monkeypatch.setattr(runner, "select", types.SimpleNamespace(select=slow))
+    ours, _theirs = socket.socketpair()
+    assert runner.run_command(folder, "sleep 0.2; echo result", ours) == (True, "exit code 0\nresult\n")
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_stopping_the_runner_ends_the_running_command(rig, number):
+    rig.model.will(tool("run_command", command="touch started; sleep 1; touch late"))
+    rig.telegram.message("go")
+    rig.telegram.tap(rig.card()["approve"])
+    wait_until((rig.workspace / "started").exists)
+    rig.runner.send_signal(number)
+    rig.runner.wait(timeout=10)
+    rig.said("The runner went away.")
+    time.sleep(1.2)
+    assert not (rig.workspace / "late").exists()

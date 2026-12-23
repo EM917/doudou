@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import os
+import secrets
 import select
 import signal
 import socket
@@ -24,25 +25,29 @@ COMMAND_SECONDS = 120
 OUTPUT_BYTES = 100_000  # most a read or a command returns; a cut is always marked
 FILE_BYTES = 1_000_000  # largest existing file that write_file will replace
 SECRETS = ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY")
+CHANGED = "Refused: the file changed after the card was shown. Nothing was read or written."
 
 
 class Refused(Exception):
     pass
 
 
-def resolve(root, path):
-    """Follow '..' and symlinks, and refuse anything that left the workspace."""
+def resolve(root, path, expect=None):
+    """Follow '..' and symlinks, and refuse anything that left the workspace or is not what the card named."""
     target = Path(os.path.realpath(root / path))
     if not target.is_relative_to(root):
         raise Refused("Refused: the path is outside the workspace.")
     if target == root:
         raise Refused("Refused: not a regular file.")
+    if expect and str(target.relative_to(root)) != expect["target"]:
+        raise Refused(CHANGED)
     return target
 
 
-def open_below(root, target, flags, make_folders=False):
-    """Open a resolved path one folder at a time and follow no symlink, so that a folder swapped for a link
-    after the check cannot lead outside. Non-blocking, so that a named pipe cannot hang the runner."""
+@contextlib.contextmanager
+def folder_of(root, target, make_folders=False):
+    """Open the folder of a resolved path, one level at a time and following no symlink, so that a folder swapped
+    for a link after the check cannot lead outside. Gives the open folder and the name in it."""
     *folders, name = target.relative_to(root).parts
     here = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -53,9 +58,14 @@ def open_below(root, target, flags, make_folders=False):
             deeper = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=here)
             os.close(here)
             here = deeper
-        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=here)
+        yield here, name
     finally:
         os.close(here)
+
+
+def open_file(here, name, flags=os.O_RDONLY):
+    """Non-blocking, so that a named pipe cannot hang the runner."""
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=here)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise Refused("Refused: not a regular file.")
@@ -66,8 +76,8 @@ def cut_note(shown, total):
     return f"\n[cut: the first {shown} of {total} bytes]" if total > shown else ""
 
 
-def read_file(root, path):
-    with open_below(root, resolve(root, path), os.O_RDONLY) as file:
+def read_file(root, path, expect=None):
+    with folder_of(root, resolve(root, path, expect)) as (here, name), open_file(here, name) as file:
         data, size = file.read(OUTPUT_BYTES), os.fstat(file.fileno()).st_size
     if b"\0" in data:
         raise Refused("Refused: not a text file.")
@@ -79,7 +89,7 @@ def current(root, path):
     target = resolve(root, path)
     expect = {"target": str(target.relative_to(root)), "sha256": None}
     try:
-        with open_below(root, target, os.O_RDONLY) as file:
+        with folder_of(root, target) as (here, name), open_file(here, name) as file:
             data = file.read(FILE_BYTES + 1)
     except FileNotFoundError:
         return expect, ""
@@ -93,20 +103,27 @@ def current(root, path):
 
 
 def write_file(root, path, content, expect):
-    changed = Refused("Refused: the file changed after the card was shown. Nothing was written.")
-    target, new, data = resolve(root, path), expect["sha256"] is None, content.encode("utf-8")
-    if str(target.relative_to(root)) != expect["target"]:
-        raise changed
+    """To replace a file, write a draft beside it and swap the two in one step: if anything fails, the old file is
+    still whole. If the old file has a second name (a hard link), that one keeps the old content."""
+    target, new, data = resolve(root, path, expect), expect["sha256"] is None, content.encode("utf-8")
     try:
-        file = open_below(root, target, os.O_RDWR | (os.O_CREAT | os.O_EXCL if new else 0), make_folders=new)
+        with folder_of(root, target, make_folders=new) as (here, name):
+            draft = name if new else f".doudou-{secrets.token_hex(8)}"
+            with open_file(here, draft, os.O_RDWR | os.O_CREAT | os.O_EXCL) as file:
+                try:
+                    file.write(data)
+                    file.flush()
+                    if not new:
+                        with open_file(here, name, os.O_RDWR) as old:  # for writing: a read-only file stays as it is
+                            if hashlib.sha256(old.read()).hexdigest() != expect["sha256"]:
+                                raise Refused(CHANGED)
+                            os.fchmod(file.fileno(), stat.S_IMODE(os.fstat(old.fileno()).st_mode))
+                        os.replace(draft, name, src_dir_fd=here, dst_dir_fd=here)
+                except BaseException:
+                    os.unlink(draft, dir_fd=here)
+                    raise
     except (FileExistsError, FileNotFoundError):
-        raise changed from None
-    with file:
-        if not new and hashlib.sha256(file.read()).hexdigest() != expect["sha256"]:
-            raise changed
-        file.seek(0)
-        file.truncate()
-        file.write(data)
+        raise Refused(CHANGED) from None
     return f"Wrote {len(data)} bytes to {expect['target']}."
 
 
@@ -117,28 +134,28 @@ def run_command(root, command, daemon):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
         env={"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root), "LANG": "C.UTF-8"})
     deadline = time.monotonic() + COMMAND_SECONDS
-    kept, total, reading, stopped = bytearray(), 0, True, None
-    while True:
-        ready = select.select([daemon] + [process.stdout] * reading, [], [], 0.1)[0]
-        if daemon in ready:
-            stopped = "stopped by the daemon"
-        elif time.monotonic() > deadline:
-            stopped = f"killed after {COMMAND_SECONDS} seconds"
-        if stopped:
-            break
-        if process.stdout in ready:
-            chunk = os.read(process.stdout.fileno(), 65536)
-            reading = bool(chunk)
-            total += len(chunk)
-            kept += chunk[:OUTPUT_BYTES - len(kept)]
-        elif process.poll() is not None:
-            break
-    try:  # also ends whatever the command left behind in its process group
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # macOS reports an ended group as EPERM
-        pass
-    process.wait()
-    process.stdout.close()
+    kept, total, reading, stopped = bytearray(), 0, [process.stdout], None
+    try:
+        while True:
+            ended = process.poll() is not None  # asked before the select, so that the last output is not missed
+            ready = select.select([daemon, *reading], [], [], 0 if ended else 0.1)[0]
+            if daemon in ready:
+                stopped = "stopped by the daemon"
+            elif time.monotonic() > deadline:
+                stopped = f"killed after {COMMAND_SECONDS} seconds"
+            if stopped or ended and not ready:
+                break
+            if ready:
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    reading = []
+                total += len(chunk)
+                kept += chunk[:OUTPUT_BYTES - len(kept)]
+    finally:  # also ends what the command left behind in its process group, and all of it if the runner is stopped
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS reports an ended group as EPERM
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        process.stdout.close()
     status = stopped or f"exit code {process.returncode}"
     text = f"{status}\n{kept.decode('utf-8', 'replace')}{cut_note(len(kept), total)}"
     return not stopped and process.returncode == 0, text
@@ -148,7 +165,10 @@ def execute(root, request, daemon):
     tool, args = request["tool"], request["args"]
     try:
         if tool == "read_file":
-            return {"ok": True, "text": read_file(root, args["path"])}
+            return {"ok": True, "text": read_file(root, args["path"], request.get("expect"))}
+        if tool == "find":  # where a read would go, for its card
+            target = str(resolve(root, args["path"]).relative_to(root))
+            return {"ok": True, "text": "", "expect": {"target": target}, "old": None}
         if tool == "current":
             expect, old = current(root, args["path"])
             return {"ok": True, "text": "", "expect": expect, "old": old}
@@ -195,4 +215,6 @@ def serve(workspace, socket_path):
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit(__doc__)
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # leave in order, and end the running command
+        signal.signal(number, lambda *_: sys.exit(1))
     serve(sys.argv[1], sys.argv[2])
