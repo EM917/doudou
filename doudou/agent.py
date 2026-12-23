@@ -86,17 +86,9 @@ class Agent:
             return self.model.ask(cancel, system=SYSTEM, tools=self.tools, messages=self.messages)
         except RunsElsewhere:
             problem = f"Ollama would pass {self.model.name} on to another server. Nothing was sent to it."
-        except anthropic.AuthenticationError:
-            problem = "The API key was rejected."
-        except anthropic.NotFoundError:
-            problem = f"{self.model.host} does not know the model {self.model.name}."
-        except anthropic.RateLimitError:
-            problem = "The rate limit was reached. Try again later."
-        except anthropic.BadRequestError as error:
-            problem = (f"{self.model.host} rejected the request: {error.message}\n"
+        except anthropic.APIStatusError as error:  # a rejected key, an unknown model, a rate limit, too long a history
+            problem = (f"{self.model.host} returned an error: {error.message}\n"
                        "If the conversation is too long, send /start.")
-        except anthropic.APIStatusError as error:
-            problem = f"{self.model.host} returned an error: {error.message}"
         except anthropic.APIConnectionError as error:
             problem = f"{self.model.host} could not be reached ({type(error.__cause__).__name__})."
         except ValueError:

@@ -22,18 +22,15 @@ def nothing_ran_and_the_next_message_works(rig):
     assert not [block for block in blocks if block["type"] == "tool_use"]  # unanswered, so the API would refuse them
 
 
-@pytest.mark.parametrize("code, kind, said", [
-    (400, "invalid_request_error", "rejected the request"),
-    (401, "authentication_error", "The API key was rejected"),
-    (404, "not_found_error", "does not know the model claude-test"),
-    (429, "rate_limit_error", "rate limit"),
-    (500, "api_error", "returned an error"),
-    (529, "overloaded_error", "returned an error"),
+@pytest.mark.parametrize("code, kind", [
+    (400, "invalid_request_error"), (401, "authentication_error"), (404, "not_found_error"), (429, "rate_limit_error"),
+    (500, "api_error"), (529, "overloaded_error"),
 ])
-def test_api_errors_are_reported(rig, code, kind, said):
+def test_api_errors_are_reported(rig, code, kind):
     rig.model.will_fail(code, kind)
     rig.telegram.message("hello")
-    rig.said(said)
+    said = rig.said("127.0.0.1 returned an error")["text"]
+    assert str(code) in said and kind in said
     nothing_ran_and_the_next_message_works(rig)
 
 
