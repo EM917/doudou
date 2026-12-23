@@ -134,7 +134,7 @@ class Daemon:
             self.switch_model(rest)
         elif name == "/delete":
             approval = self.wipe.open(b"delete")
-            self.phone.send("Erase the log, the record of sent requests and this conversation from the computer?\n"
+            self.phone.tell("Erase the log, the record of sent requests and this conversation from the computer?\n"
                             "This cannot be undone. It does not touch your workspace, your exports or your tool "
                             "settings, nor the copies that Telegram and a cloud model's provider hold.",
                             buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
@@ -155,7 +155,8 @@ class Daemon:
             return self.phone.tell(f"There is no model {number}. /model lists them.")
         self.choices.pick(names[int(number) - 1])
         self.agent.start_over()
-        self.phone.tell(f"New conversation. This model gets nothing that was said before.\n{self.where()}")
+        self.phone.tell(f"New conversation. This model gets nothing that was said before, but it can read "
+                        f"the same workspace.\n{self.where()}")
 
     def set_tool(self, words):
         if words:
@@ -167,7 +168,7 @@ class Daemon:
             if level == "off":
                 self.gate.settle("denied: a tool was turned off")
         lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})" for tool, levels in LEVELS.items()]
-        self.phone.tell("\n".join(lines) + "\n\n/tools read_file ask makes that tool stricter. To loosen one:\n" + LOOSEN)
+        self.phone.tell("\n".join([*lines, "\n/tools read_file ask makes that tool stricter. To loosen one:", LOOSEN]))
 
     def delete(self):
         if self.busy():

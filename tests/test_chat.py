@@ -147,10 +147,12 @@ def test_an_update_that_telegram_repeats_is_handled_once(rig, monkeypatch):
     real = rig.daemon.phone.updates
     monkeypatch.setattr(rig.daemon.phone, "updates", lambda offset: [u for u in real(offset) for _ in range(2)])
     rig.telegram.message("/tools")
-    rig.said("run_command: ask")
+    rig.said("run_command: ask")  # from here on, every update comes twice
     rig.telegram.message("/log")
     rig.said("Last tool calls.")
-    assert len([item for item in rig.telegram.sent if "run_command: ask" in item["text"]]) == 1
+    rig.telegram.message("/model")
+    rig.said("/model and a number")
+    assert len([item for item in rig.telegram.sent if "Last tool calls." in item["text"]]) == 1
 
 
 def test_an_update_with_a_lower_number_is_heard(rig, monkeypatch):
@@ -210,6 +212,19 @@ def test_a_rate_limited_message_is_sent_again(rig):
     rig.telegram.failing["sendMessage"] = [(429, {"parameters": {"retry_after": 1}})]
     rig.telegram.message("/tools")
     rig.said("run_command: ask")
+
+
+def test_stop_is_heard_while_telegram_asks_for_a_pause(rig):
+    rig.model.will(tool("run_command", command="touch started; sleep 3; touch finished"))
+    rig.telegram.message("go")
+    rig.telegram.tap(rig.card()["approve"])
+    wait_until((rig.workspace / "started").exists)
+    rig.telegram.failing["sendMessage"] = [(429, {"parameters": {"retry_after": 4}})]
+    rig.telegram.message("/tools")
+    rig.telegram.message("/stop")
+    wait_until(lambda: not rig.telegram.failing["sendMessage"])
+    rig.said("Stopped by the owner while it ran.")
+    assert not (rig.workspace / "finished").exists()
 
 
 def test_a_rejected_bot_token_ends_the_daemon(make_rig):

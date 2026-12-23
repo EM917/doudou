@@ -49,6 +49,7 @@ def cleaned(text):
 class FakeTelegram(Server):
     def __init__(self):
         self.updates, self.sent, self.failing, self.closed = [], [], {}, False
+        self.confirmed = 0  # a request for update 5 confirms those before it, and they are not sent again
         super().__init__()
 
     def answer(self, handler, body):
@@ -66,7 +67,8 @@ class FakeTelegram(Server):
             if method == "getUpdates":
                 if self.closed:
                     return handler.reply(401, b'{"ok": false, "description": "Unauthorized"}')
-                fresh = lambda: [u for u in self.updates if u["update_id"] >= params["offset"]]
+                self.confirmed = max(self.confirmed, params["offset"])
+                fresh = lambda: [u for u in self.updates if u["update_id"] >= self.confirmed]
                 self.changed.wait_for(lambda: fresh() or self.closed, timeout=0.2)
                 return handler.reply(200, json.dumps({"ok": True, "result": fresh()}).encode())
             if self.failing.get(method):

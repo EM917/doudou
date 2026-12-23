@@ -27,7 +27,8 @@ def test_model_lists_and_switches(make_rig):
     listing = rig.said("/model and a number")["text"]
     assert "1 claude-test at 127.0.0.1\n2 ollama/qwen:4b at 127.0.0.1" in listing
     rig.telegram.message("/model 2")
-    rig.said("New conversation. This model gets nothing that was said before.\nModel: ollama/qwen:4b")
+    rig.said("New conversation. This model gets nothing that was said before, but it can read the same workspace.\n"
+             "Model: ollama/qwen:4b")
     rig.telegram.message("hello")
     rig.said("ok")
     assert (len(rig.model.requests), len(rig.ollama.requests)) == (0, 1)

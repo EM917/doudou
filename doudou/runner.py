@@ -1,9 +1,10 @@
 """The runner: executes tools inside one workspace folder.
 
-It knows the workspace and a socket path, and nothing else. This file uses the
+It is told the workspace and a socket path, and nothing else. This file uses the
 standard library alone and imports nothing from the daemon, so the container
 image needs no other file. It does not decide what may run: that is the
-daemon's job.
+daemon's job. A command is held back by the container alone: without it, the
+command can reach whatever this user can.
 
 Usage: python runner.py WORKSPACE SOCKET
 """

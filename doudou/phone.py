@@ -7,6 +7,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
@@ -35,6 +36,7 @@ def visible(text):
 class Phone:
     def __init__(self, token, chat, api="https://api.telegram.org"):
         self.url, self.chat = f"{api}/bot{token}/", chat
+        self.line = ThreadPoolExecutor(1)  # everything goes out in order, and nobody but `send` waits for it
 
     def call(self, method, params, file=None, timeout=30):
         kind = "application/json"
@@ -70,7 +72,11 @@ class Phone:
         return self.call("getUpdates", {"offset": offset, "timeout": 50,
                                         "allowed_updates": ["message", "callback_query"]}, timeout=70)
 
-    def send(self, text, block="", buttons=None):
+    def send(self, *args, **options):
+        """Send a message, and return its number or raise the error."""
+        return self.line.submit(self._send, *args, **options).result()
+
+    def _send(self, text, block="", buttons=None):
         """Send `text`, then `block` in fixed width. If it does not fit in one message, send it all as a file."""
         params = {"chat_id": self.chat}
         if buttons:
@@ -85,19 +91,20 @@ class Phone:
         caption = f"{text}\n{note}" if units(f"{text}\n{note}") <= CAPTION_UNITS else note
         return self.call("sendDocument", params | {"caption": caption}, file=f"{text}\n{block}")["message_id"]
 
-    def tell(self, text, block=""):
-        """Send something no decision depends on. If that fails, say so in the daemon's output and go on."""
-        self._try(self.send, text, block)
+    def tell(self, *args, **options):
+        """Send a message that nothing waits for, so that /stop is heard while Telegram asks for a pause."""
+        self.line.submit(self._try, self._send, *args, **options)
 
     def remove_buttons(self, message):
-        self._try(self.call, "editMessageReplyMarkup", {"chat_id": self.chat, "message_id": message})
+        self.line.submit(self._try, self.call, "editMessageReplyMarkup", {"chat_id": self.chat, "message_id": message})
 
     def answer_tap(self, tap, text):
-        self._try(self.call, "answerCallbackQuery", {"callback_query_id": tap, "text": text})
+        self.line.submit(self._try, self.call, "answerCallbackQuery", {"callback_query_id": tap, "text": text})
 
     @staticmethod
-    def _try(call, *args):
+    def _try(call, *args, **options):
         try:
-            call(*args)
-        except TelegramError as error:
-            print(f"daemon: {error}", file=sys.stderr, flush=True)
+            call(*args, **options)
+        except Exception as error:  # say so in the daemon's output and go on
+            print(f"daemon: {error if isinstance(error, TelegramError) else type(error).__name__}",
+                  file=sys.stderr, flush=True)

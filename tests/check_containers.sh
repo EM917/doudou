@@ -52,6 +52,7 @@ from doudou.agent import encode
 from doudou.store import Store
 from doudou.tools import call_runner
 c = config.load("/doudou/config.toml")
+assert config.IN_DOCKER, "host.docker.internal would be refused as the address of Ollama"
 Store(c.data).record("model", "host", "run_command", {})
 request = encode(tool="run_command", args={"command": "touch from-runner"})
 reply = call_runner(c.socket, request, threading.Event())
