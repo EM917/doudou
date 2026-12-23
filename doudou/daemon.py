@@ -169,12 +169,12 @@ class Daemon:
 
     def show_log(self, number):
         if not number:
-            lines = [f"#{row['id']} {clock(row['asked'])} {row['tool']}: {outcome(row)}\n  {brief(row['args'])}"
+            lines = [f"#{row['id']} {clock(row['asked'])} {brief(row['tool'])}: {outcome(row)}\n  {brief(row['args'])}"
                      for row in reversed(self.store.recent("calls"))]
             self.phone.tell("Last tool calls. /log and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("calls", int(number)):
-            self.phone.tell(f"#{row['id']} {outcome(row)}\nTool: {visible(row['tool'])}\n"
+            self.phone.tell(f"#{row['id']} {outcome(row)}\nTool: {visible(brief(row['tool']))}\n"
                             f"Model: {row['model']} at {row['host']}\nAsked: {clock(row['asked'])}\n"
                             f"Decided: {clock(row['decided'])}\nStarted: {clock(row['started'])}\n"
                             f"Finished: {clock(row['finished'])}\nDigest: {row['digest'] or '-'}",

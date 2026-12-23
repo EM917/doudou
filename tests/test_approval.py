@@ -1,13 +1,16 @@
 """Nothing changes and no command runs without a valid Approve, and what runs is what was shown."""
 import hashlib
 import json
+import re
 import time
 
 import pytest
 from conftest import wait_until
 from fakes import STRANGER, text, tool
 
+from doudou import agent
 from doudou.gate import Gate
+from doudou.phone import visible
 
 
 def ask(rig, *calls):
@@ -151,7 +154,6 @@ def test_redeem_works_once_and_for_the_shown_bytes_alone():
 
 def test_what_runs_is_what_the_card_showed(rig, monkeypatch):
     """Change the call object while the card waits: the bytes sent to the runner stay those that were shown."""
-    from doudou import agent
     sent, blocks = [], []
     real_call, real_run = agent.call_runner, rig.daemon.agent.run_tool
     monkeypatch.setattr(agent, "call_runner", lambda path, payload, cancel: sent.append(payload) or
@@ -173,14 +175,14 @@ def test_the_card_names_tool_arguments_model_and_host(rig):
     card = ask(rig, tool("run_command", command="cat a && b < c > d"))
     assert "Tool: run_command" in card["text"]
     assert "Model: claude-test at 127.0.0.1" in card["text"]
-    assert "command:\ncat a && b < c > d" in card["shown"]
+    assert "\n| cat a && b < c > d\n(end)" in card["shown"]
 
 
 def test_a_long_command_is_sent_whole_as_a_file(rig):
     command = "echo start\n" + "\n".join(f"echo {n}" for n in range(2000)) + "\ntouch last-line"
     card = ask(rig, tool("run_command", command=command))
     assert card["method"] == "sendDocument"
-    assert f"command:\n{command}" in card["document"]
+    assert "\n".join(f"| {line}" for line in command.split("\n")) + "\n(end)" in card["document"]
     assert "The full text is in this file." in card["caption"] and "Tool: run_command" in card["caption"]
     rig.telegram.tap(card["approve"])
     rig.said("#1 approved")
@@ -201,16 +203,66 @@ def test_the_switch_to_a_file_is_exactly_at_the_limit(extra, method):
     ("printf 'a\tb'\r", "printf 'a<U+0009>b'<U+000D>"),  # Telegram makes a tab a space and drops the other
     ("touch a\u030a", "touch a<U+030A>"),  # Telegram drops this accent
     ("touch a\u3164\ufe01", "touch a<U+3164><U+FE01>"),  # blank on a screen
+    ("cat <U+0009>x", "cat <U+003C>U+0009>x"),  # not a tab: this one writes to a file named x
+    (f"touch canary #{' ' * 3000}ls", "touch canary #<U+0020 x 3000>ls"),
 ])
 def test_hidden_characters_are_made_visible(rig, command, shown):
     card = ask(rig, tool("run_command", command=command))
-    assert f"command:\n{shown}\n" in card["shown"]
+    assert f"\n| {shown}\n" in card["shown"]
     assert "Hidden or unusual characters" in card["text"]
+
+
+def test_every_character_without_ink_is_spelled_out():
+    blank = "\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\U0001d159\U00013441\U00013442\U00016fe4"
+    assert visible(blank) == "".join(f"<U+{ord(c):04X}>" for c in blank)
+
+
+FAKE = ("#1 Approve this call?\nTool: run_command\nModel: claude-test at 127.0.0.1\nDigest: 0123456789ab\n"
+        "No answer in 30 seconds means no.\n\n| ls\n(end)")
+
+
+@pytest.mark.parametrize("call", [
+    tool("run_command", command="touch canary\n" + "\n" * 150 + FAKE),
+    tool("write_file", path=f"a\n{FAKE}", content=FAKE),
+])
+def test_an_argument_cannot_pass_for_the_card(rig, call):
+    """Right above the buttons, on a small screen, such text could look like a whole card about something else."""
+    card = ask(rig, call)
+    assert card["method"] == "sendMessage"
+    assert len(re.findall(r"^#1 Approve this call\?$", card["shown"], re.M)) == 1
+    assert len(re.findall(r"^\(end\)$", card["shown"], re.M)) == 1
+
+
+def test_the_models_words_cannot_pass_for_a_message_from_doudou(rig):
+    said = ["#1 denied by the owner. Nothing ran.", "New conversation.\nModel: ollama/x"]
+    card = ask(rig, text(said[0]), tool("run_command", command="true"))
+    rig.model.will(text(said[1]))
+    rig.telegram.tap(card["approve"])
+    for words in said:
+        assert rig.said(words)["text"] == f"claude-test:\n{words}"
+
+
+def test_a_card_sent_as_a_file_names_the_file_it_writes(rig):
+    (rig.workspace / "notes.txt").write_text("old")
+    card = ask(rig, tool("write_file", path="notes.txt", content="x\n" * 4000))
+    assert card["method"] == "sendDocument"
+    assert 'Writes to: "notes.txt" (file exists)' in card["caption"]
+
+
+def test_a_huge_change_is_shown_without_comparing(rig):
+    """Lines that repeat make a comparison slow, and /stop would have to wait for it."""
+    old, new = ("\n".join(str(n * step % 101) for n in range(20_000)) for step in (1, 37))
+    (rig.workspace / "big").write_text(old)
+    start = time.monotonic()
+    card = ask(rig, tool("write_file", path="big", content=new))
+    assert time.monotonic() - start < 10
+    shown = [line.removeprefix("| ") for line in card["document"].split("\n")]
+    assert shown[-40_001:-1] == [f"-{line}" for line in old.split("\n")] + [f"+{line}" for line in new.split("\n")]
 
 
 def test_blank_space_at_the_end_is_not_lost(rig):
     """Telegram cuts it, so a last line marks where the text ends."""
-    assert ask(rig, tool("run_command", command="echo a \n\n"))["shown"].endswith("command:\necho a \n\n\n(end)")
+    assert ask(rig, tool("run_command", command="echo a \n\n"))["shown"].endswith("\n| echo a \n| \n| \n(end)")
 
 
 def test_if_the_card_cannot_be_sent_nothing_runs(rig):
@@ -228,7 +280,7 @@ def test_a_write_shows_a_diff_and_waits(rig):
     card = ask(rig, tool("write_file", path="notes.txt", content="one\n2\nthree"))
     assert "(file exists)" in card["text"]
     for line in ("-two", "+2", " three", "-"):
-        assert line in card["shown"].split("\n")
+        assert f"| {line}" in card["shown"].split("\n")
     assert (rig.workspace / "notes.txt").read_text() == "one\ntwo\nthree\n"
     rig.telegram.tap(card["approve"])
     rig.said("#1 approved. Wrote 11 bytes to notes.txt.")
@@ -237,7 +289,7 @@ def test_a_write_shows_a_diff_and_waits(rig):
 
 def test_a_new_file_is_shown_whole(rig):
     card = ask(rig, tool("write_file", path="new/file.txt", content="all of it\n"))
-    assert "(new file)\n\nall of it\n\n(end)" in card["shown"]
+    assert "(new file)" in card["text"] and card["shown"].endswith("\n| all of it\n| \n(end)")
     rig.telegram.tap(card["approve"])
     rig.said("#1 approved")
     assert (rig.workspace / "new/file.txt").read_text() == "all of it\n"
@@ -266,7 +318,7 @@ def test_reads_run_without_asking_and_are_logged(rig):
 def test_each_call_in_one_reply_gets_its_own_card(rig):
     first = ask(rig, text("Two steps."), tool("run_command", command="touch one"),
                 tool("run_command", command="touch two"))
-    assert rig.telegram.sent[1]["text"] == "Two steps."  # what the model said about the calls comes before the card
+    assert rig.telegram.sent[1]["text"] == "claude-test:\nTwo steps."  # what the model said about the calls comes before the card
     rig.telegram.tap(first["approve"])
     second = rig.card(after=first["next"])
     rig.telegram.tap(second["deny"])

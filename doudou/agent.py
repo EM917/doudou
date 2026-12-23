@@ -9,6 +9,7 @@ from doudou.phone import visible
 from doudou.tools import TOOLS, call_runner, problem_with
 
 MAX_MODEL_CALLS = 50  # per message from the owner; reads do not ask, so something has to end a loop
+DIFF_LINES = 4_000  # comparing more can take minutes
 
 SYSTEM = """You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
 The owner talks to you from a phone through Telegram.
@@ -30,7 +31,11 @@ def changes(old, new):
     """The body of a write_file card: a diff, or the whole text when there is nothing to compare with."""
     if not old:
         return new
-    diff = "\n".join(difflib.unified_diff(old.split("\n"), new.split("\n"), "now", "after", lineterm=""))
+    before, after = old.split("\n"), new.split("\n")
+    if len(before) + len(after) > DIFF_LINES:
+        return "\n".join(["(too long to compare: all lines of the file now, then all lines after)"]
+                         + [f"-{line}" for line in before] + [f"+{line}" for line in after])
+    diff = "\n".join(difflib.unified_diff(before, after, "now", "after", lineterm=""))
     return diff or "(no change: the file already has this content)"
 
 
@@ -63,13 +68,17 @@ class Agent:
                 self.finish(response, calls)
                 return
             if text := words(response):
-                self.phone.tell(text)
+                self.say(text)
             results = [self.run_tool(block, cancel) for block in calls]
             self.messages += [{"role": "assistant", "content": response.content},
                               {"role": "user", "content": results}]
             if cancel.is_set():
                 return
         self.phone.tell(f"Paused after {MAX_MODEL_CALLS} model calls. Send a message to go on.")
+
+    def say(self, text):
+        """Pass on the model's words under its name, so that they cannot pass for a message from Doudou itself."""
+        self.phone.tell(f"{self.model.name}:\n{text}")
 
     def ask_model(self, cancel):
         """One model request. Any failure is reported to the phone and returns None, so no tool runs."""
@@ -105,17 +114,19 @@ class Agent:
         for block in calls:
             call = self.store.record(self.model.name, self.model.host, block.name, block.input)
             self.store.decide(call, "rejected", result=f"The reply ended early: {response.stop_reason}.")
-        text = words(response)
-        if response.stop_reason == "end_turn":
-            if response.content and not calls:  # the API refuses a history with an unanswered call
-                self.messages.append({"role": "assistant", "content": response.content})
-            self.phone.tell(text or "(The model sent no text.)")
-        elif response.stop_reason == "refusal":
+        if response.stop_reason == "refusal":
             self.phone.tell("The model declined this request. No tool call from this reply ran.\n"
                             "Rephrase it, or send /start for a new conversation.")
-        else:
-            self.phone.tell(f"{text}\n\n[The reply ended early: {response.stop_reason}. "
-                            "No tool call from it ran.]".strip())
+            return
+        text = words(response)
+        if text:
+            self.say(text)
+        if response.stop_reason != "end_turn":
+            self.phone.tell(f"The reply ended early: {response.stop_reason}. No tool call from it ran.")
+        elif not text:
+            self.phone.tell("(The model sent no text.)")
+        if response.stop_reason == "end_turn" and response.content and not calls:
+            self.messages.append({"role": "assistant", "content": response.content})  # not with an unanswered call
 
     def run_tool(self, block, cancel):
         """Log one tool call, get a decision, run it if allowed, and return the result for the model."""
@@ -139,10 +150,10 @@ class Agent:
         return {"type": "tool_result", "tool_use_id": block.id, "content": text, "is_error": not ok}
 
     def ask_owner(self, call, name, args, cancel):
-        request = {"tool": name, "args": args}
-        old = None
-        if name == "write_file":
-            now = call_runner(self.socket, encode(tool="current", args={"path": args["path"]}), cancel)
+        request, old = {"tool": name, "args": args}, None
+        if name != "run_command":  # the card names the file that the path leads to, and the runner checks it again
+            look = encode(tool="find" if name == "read_file" else "current", args={"path": args["path"]})
+            now = call_runner(self.socket, look, cancel)
             if not now["ok"]:
                 self.store.decide(call, "rejected", result=now["text"])
                 return False, now["text"]
@@ -172,20 +183,25 @@ class Agent:
 
     def show_card(self, call, payload, old, approval):
         request = json.loads(payload)
-        args = request["args"]
-        if request["tool"] == "write_file":
-            target, was = request["expect"]["target"], request["expect"]["sha256"]
-            state = "new file" if was is None else "replaces a file that is not text" if old is None else "file exists"
-            block = (f"path: {quote(args['path'])}\nwrites to: {quote(target)} ({state})\n\n"
-                     + changes(old, args["content"]))
+        name, args, about = request["tool"], request["args"], ""
+        if name == "run_command":
+            block = args["command"]
         else:
-            block = f"command:\n{args['command']}" if "command" in args else f"path: {quote(args['path'])}"
-        shown = visible(block)
-        note = "" if shown == block else "\nHidden or unusual characters are shown as <U+...>."
+            target, about = quote(request["expect"]["target"]), f"Path: {quote(args['path'])}\n"
+            if name == "read_file":
+                about, block = f"{about}Reads: {target}\n", "(the file, as it is when you approve)"
+            else:
+                state = ("new file" if request["expect"]["sha256"] is None else
+                         "replaces a file that is not text" if old is None else "file exists")
+                about, block = f"{about}Writes to: {target} ({state})\n", changes(old, args["content"])
+        seen, shown = visible(about), visible(block)
+        note = "" if seen + shown == about + block else "\nHidden or unusual characters are shown as <U+...>."
+        # Each line of the block gets a mark, so that no text in it can pass for the card itself.
+        lines = "\n".join(f"| {line}" for line in shown.split("\n"))
         return self.phone.send(
-            f"#{call} Approve this call?\nTool: {request['tool']}\nModel: {self.model.name} at {self.model.host}\n"
+            f"#{call} Approve this call?\nTool: {name}\n{seen}Model: {self.model.name} at {self.model.host}\n"
             f"Digest: {approval.digest[:12]}\nNo answer in {self.gate.seconds} seconds means no.{note}",
-            f"{shown}\n(end)",  # Telegram cuts blank space at the end of a message, so end with a word
+            f"{lines}\n(end)",  # Telegram cuts blank space at the end of a message, so end with a word
             buttons=[("Approve", approval.button("a")), ("Deny", approval.button("d"))])
 
     def execute(self, call, payload, cancel):

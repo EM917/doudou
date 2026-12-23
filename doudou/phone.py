@@ -10,7 +10,9 @@ import urllib.request
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
-UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
+                    "\U00013441\U00013442\U00016fe4\U0001d159\U000e0100-\U000e01ef]|<(?=U\\+)")  # and a fake <U+...>
+GAP = re.compile(" {40,}")  # enough to push the rest of a line off a small screen
 
 
 class TelegramError(Exception):
@@ -25,7 +27,9 @@ def units(text):
 
 def visible(text):
     """Spell out characters that a phone would hide or reorder, and those that Telegram drops or changes."""
-    return "".join(c if c == "\n" or c.isprintable() and not UNSEEN.match(c) else f"<U+{ord(c):04X}>" for c in text)
+    text = UNSEEN.sub(lambda found: f"<U+{ord(found[0]):04X}>", text)
+    text = "".join(c if c == "\n" or c.isprintable() else f"<U+{ord(c):04X}>" for c in text)
+    return GAP.sub(lambda found: f"<U+0020 x {len(found[0])}>", text)
 
 
 class Phone:

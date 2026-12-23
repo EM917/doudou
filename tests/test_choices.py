@@ -195,10 +195,10 @@ def test_reads_can_be_set_to_ask(make_rig):
     (rig.workspace / "a b.txt").write_text("content")
     (rig.workspace / "empty").write_text("")
     rig.start_daemon()
-    rig.model.will(tool("read_file", path="a b.txt"), tool("read_file", path="a b.txt"), tool("read_file", path="empty"))
+    rig.model.will(*(tool("read_file", path=path) for path in ("a b.txt", "a b.txt", "empty")))
     rig.telegram.message("go")
     first = rig.card()
-    assert "Tool: read_file" in first["text"] and 'path: "a b.txt"' in first["shown"]
+    assert "Tool: read_file" in first["text"] and 'Path: "a b.txt"\nReads: "a b.txt"' in first["shown"]
     assert rig.rows()[0]["started"] is None
     rig.telegram.tap(first["deny"])
     second = rig.card(after=first["next"])
@@ -207,6 +207,25 @@ def test_reads_can_be_set_to_ask(make_rig):
     rig.said("ok")
     assert [result["is_error"] for result in rig.model.results()] == [True, False, False]
     assert "content" not in rig.model.results()[0]["content"] and rig.model.results()[1]["content"] == "content"
+
+
+def test_a_read_card_names_the_real_file_and_a_link_swapped_in_later_is_not_followed(make_rig):
+    rig = make_rig(settings='[tools]\nread_file = "ask"')
+    (rig.workspace / "diary.txt").write_text("private")
+    (rig.workspace / "readme").write_text("public")
+    (rig.workspace / "link").symlink_to("diary.txt")
+    rig.start_daemon()
+    rig.model.will(tool("read_file", path="link"), tool("read_file", path="readme"))
+    rig.telegram.message("go")
+    first = rig.card()
+    assert 'Path: "link"\nReads: "diary.txt"' in first["shown"]
+    rig.telegram.tap(first["deny"])
+    second = rig.card(after=first["next"])
+    (rig.workspace / "readme").unlink()
+    (rig.workspace / "readme").symlink_to("diary.txt")
+    rig.telegram.tap(second["approve"])
+    rig.said("ok")
+    assert "the file changed after the card was shown" in rig.model.results()[1]["content"]
 
 
 @pytest.mark.parametrize("name, args", [("read_file", {"path": "a"}), ("write_file", {"path": "a", "content": "x"}),

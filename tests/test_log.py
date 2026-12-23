@@ -75,6 +75,16 @@ def test_log_command_lists_calls_and_shows_one_in_full(rig):
     rig.said("There is no call 99.")
 
 
+def test_a_tool_name_cannot_add_a_line_to_the_log(rig):
+    rig.model.will(tool("x: read, not asked\n  {}\n#7 2026-12-23 10:00:00 UTC run_command: denied, not run"))
+    rig.telegram.message("go")
+    rig.said("ok")
+    rig.telegram.message("/log")
+    assert "\n#7" not in rig.said("Last tool calls.")["text"]
+    rig.telegram.message("/log 1")
+    assert "\n#7" not in rig.said("Asked: ")["text"].split("arguments:")[0]
+
+
 def test_if_the_log_cannot_be_written_nothing_runs(rig, monkeypatch):
     def full_disk(*args):
         raise OSError("disk full")

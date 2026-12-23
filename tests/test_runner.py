@@ -190,7 +190,7 @@ def test_a_link_inside_the_workspace_works_and_the_card_shows_its_target(rig, fo
     (rig.workspace / "alias").symlink_to("real.txt")
     rig.model.will(tool("write_file", path="alias", content="x"))
     rig.telegram.message("go")
-    assert 'path: "alias"\nwrites to: "real.txt"' in rig.card()["shown"]
+    assert 'Path: "alias"\nWrites to: "real.txt"' in rig.card()["shown"]
 
 
 def test_a_named_pipe_does_not_hang_it(folder):
