@@ -1,5 +1,6 @@
 """The records on this computer: one row per tool call and one per model request, written before anything happens."""
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -15,8 +16,11 @@ CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model
 
 class Store:
     def __init__(self, folder):
-        self.path = folder / "log.db"
+        self.folder, self.path = folder, folder / "log.db"
         folder.mkdir(mode=0o700, exist_ok=True)
+        self._create()
+
+    def _create(self):
         self.last = []  # the messages of the latest request
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
@@ -73,3 +77,18 @@ class Store:
     def get(self, table, number):
         rows = self._run(f"SELECT * FROM {table} WHERE id = ?", (number,))[1]
         return rows[0] if rows else None
+
+    def export(self):
+        """Write both tables to a new folder as JSON. Return the folder."""
+        folder = self.folder / "exports" / time.strftime("%Y-%m-%d-%H%M%S")
+        folder.mkdir(mode=0o700, parents=True)
+        for table in ("calls", "sent"):
+            rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]
+            with open(os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+                json.dump(rows, file, indent=1)
+        return folder
+
+    def clear(self):
+        for file in self.folder.glob("log.db*"):  # the journal too, if a crash left one
+            file.unlink()
+        self._create()

@@ -289,9 +289,13 @@ def test_there_is_no_other_setting(rig, words):
     assert [rig.daemon.choices.level(name) for name in LEVELS] == ["log", "ask", "ask"]
 
 
-def test_a_restart_does_not_loosen_a_tool_but_the_computer_can(rig):
+def test_neither_a_restart_nor_delete_loosens_a_tool_but_the_computer_can(rig):
     rig.telegram.message("/tools read_file off")
     rig.said("read_file: off")
+    rig.telegram.message("/delete")
+    rig.telegram.tap(rig.card()["approve"])
+    rig.said("Erased.")
+    assert rig.daemon.choices.level("read_file") == "off"
     rig.restart()
     assert rig.daemon.choices.level("read_file") == "off"
     (rig.home / "data" / "phone.json").unlink()

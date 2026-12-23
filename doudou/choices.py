@@ -1,7 +1,7 @@
 """What the owner chose on the phone: a model from the list, and stricter tool settings.
 
-The file outlives a restart, so that cannot loosen a tool. Only someone at the
-computer can, by deleting the file.
+The file outlives a restart and /delete, so neither can loosen a tool. Only
+someone at the computer can, by deleting the file.
 """
 import json
 import os

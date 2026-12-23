@@ -28,7 +28,9 @@ File changes and commands wait for your Approve. /tools shows whether reads do t
 /model shows the models you trust, /model 2 switches
 /tools shows what each tool may do, and makes it stricter
 /stop cancels the current task and denies anything pending
-/start begins a new conversation"""
+/start begins a new conversation
+/export writes your records to a folder on the computer
+/delete erases them, after you confirm"""
 
 LOOSEN = "On the computer: edit config.toml, delete data/phone.json and restart the daemon."
 
@@ -38,6 +40,7 @@ class Daemon:
         self.owner, self.phone = config.allowed_user_id, phone
         self.store = Store(config.data)
         self.gate = Gate(config.approval_timeout_seconds)
+        self.wipe = Gate(60)  # for the card that /delete sends
         self.choices = Choices(config)
         self.agent = Agent(config, phone, self.store, self.gate, self.choices)
         self.task = None
@@ -74,7 +77,11 @@ class Daemon:
         if sender != self.owner:
             print(f"daemon: dropped an update from user id {sender}", flush=True)
         elif tap:
-            decision = self.gate.tap(tap.get("data", ""))
+            data = tap.get("data", "")
+            decision = self.gate.tap(data)
+            if decision is None and (wipe := self.wipe.tap(data)):
+                decision = self.delete() if wipe == "approved" else "Nothing was deleted."
+                self.phone.tell(decision)
             self.phone.answer_tap(tap["id"], decision or "This card was already used or has expired.")
         elif message["chat"]["id"] == self.owner:  # a chat with the bot has the user's own id; a group does not
             self.command(message.get("text", ""))
@@ -102,16 +109,24 @@ class Daemon:
             models = [f"{number} {model.name} at {model.host}" for number, model in enumerate(self.agent.models.values(), 1)]
             self.phone.tell(f"{self.where()}\n\n" + "\n".join(models) + "\n\n/model and a number switches, and starts a "
                             "new conversation. To add a model, edit config.toml on the computer.")
+        elif name == "/export":
+            self.phone.tell(f"Written on the computer, and not sent here:\n{self.store.export()}")
         elif self.busy():
             self.phone.tell("Still working on your last message. /stop cancels it.")
         elif name == "/model":
             self.switch_model(rest)
+        elif name == "/delete":
+            approval = self.wipe.open(b"delete")
+            self.phone.send("Erase the log, the record of sent requests and this conversation from the computer?\n"
+                            "This cannot be undone. It does not touch your workspace, your exports or your tool settings, "
+                            "nor the copies that Telegram and a cloud model's provider hold.",
+                            buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
         elif name == "/start":
             self.agent.start_over()
             self.phone.tell(HELP)
         elif not name or name.startswith("/"):
             self.phone.tell("I can read text messages and these commands: "
-                            "/start /log /sent /model /tools /stop")
+                            "/start /log /sent /model /tools /stop /export /delete")
         else:
             self.cancel = threading.Event()
             self.task = threading.Thread(target=self.work, args=(text, self.cancel), daemon=True)
@@ -136,6 +151,13 @@ class Daemon:
                 self.gate.settle("denied: a tool was turned off")
         lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})" for tool, levels in LEVELS.items()]
         self.phone.tell("\n".join(lines) + f"\n\n/tools read_file ask makes that tool stricter. To loosen one: {LOOSEN}")
+
+    def delete(self):
+        if self.busy():
+            return "Still working. Nothing was deleted. Send /stop, then /delete again."
+        self.store.clear()
+        self.agent.start_over()
+        return "Erased. This is a new conversation."
 
     def work(self, text, cancel):
         try:
