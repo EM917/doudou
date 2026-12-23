@@ -33,6 +33,10 @@ def changes(old, new):
     return diff or "(no change: the file already has this content)"
 
 
+def words(response):
+    return "\n\n".join(block.text for block in response.content if block.type == "text")
+
+
 class Agent:
     def __init__(self, config, client, phone, store, gate):
         self.config, self.client, self.phone, self.store, self.gate = config, client, phone, store, gate
@@ -50,6 +54,8 @@ class Agent:
             if response.stop_reason != "tool_use" or not calls:
                 self.finish(response, calls)
                 return
+            if text := words(response):
+                self.phone.tell(text)
             results = [self.run_tool(block, cancel) for block in calls]
             self.messages += [{"role": "assistant", "content": response.content},
                               {"role": "user", "content": results}]
@@ -89,9 +95,9 @@ class Agent:
         for block in calls:
             call = self.store.record(self.config.model, self.host, block.name, block.input)
             self.store.decide(call, "rejected", result=f"The reply ended early: {response.stop_reason}.")
-        text = "\n\n".join(block.text for block in response.content if block.type == "text")
+        text = words(response)
         if response.stop_reason == "end_turn":
-            if response.content:
+            if response.content and not calls:  # the API refuses a history with an unanswered call
                 self.messages.append({"role": "assistant", "content": response.content})
             self.phone.tell(text or "(The model sent no text.)")
         elif response.stop_reason == "refusal":
@@ -162,7 +168,8 @@ class Agent:
         return self.phone.send(
             f"#{call} Approve this call?\nTool: {request['tool']}\nModel: {self.config.model} at {self.host}\n"
             f"Digest: {approval.digest[:12]}\nNo answer in {self.gate.seconds} seconds means no.{note}",
-            shown, buttons=[("Approve", approval.button("a")), ("Deny", approval.button("d"))])
+            f"{shown}\n(end)",  # Telegram cuts blank space at the end of a message, so end with a word
+            buttons=[("Approve", approval.button("a")), ("Deny", approval.button("d"))])
 
     def execute(self, call, payload, cancel):
         self.store.start(call)

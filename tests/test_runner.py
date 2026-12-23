@@ -20,7 +20,14 @@ def test_it_refuses_to_start_with_a_secret(tmp_path, name):
     assert name in done.stderr and "hidden" not in done.stderr
 
 
-def test_it_is_started_with_two_paths_and_needs_no_project_code():
+@pytest.mark.parametrize("paths", [["workspace"], ["workspace", "socket", "data/log.db"]])
+def test_it_takes_the_workspace_and_the_socket_and_nothing_else(tmp_path, paths):
+    done = subprocess.run([sys.executable, str(RUNNER), *paths], cwd=tmp_path, env={}, capture_output=True, text=True,
+                          timeout=20)
+    assert done.returncode == 1 and "Usage: python runner.py WORKSPACE SOCKET" in done.stderr
+
+
+def test_it_needs_no_project_code():
     names = {node.names[0].name.split(".")[0] if isinstance(node, ast.Import) else node.module.split(".")[0]
              for node in ast.walk(ast.parse(RUNNER.read_text())) if isinstance(node, (ast.Import, ast.ImportFrom))}
     assert names <= sys.stdlib_module_names

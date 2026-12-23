@@ -2,16 +2,19 @@
 import functools
 import os
 import sys
+import threading
 import time
 
 from conftest import wait_until
-from fakes import OWNER, STRANGER, text, tool
+from fakes import OWNER, STRANGER, text, thinking, tool
 
 from doudou import daemon
+from doudou.agent import encode
 from doudou.phone import Phone, TelegramError
+from doudou.tools import call_runner
 
 
-def test_other_people_and_groups_are_dropped(rig):
+def test_other_people_and_groups_are_dropped(rig, capsys):
     rig.telegram.message("run something", sender=STRANGER)
     rig.telegram.message("/log", sender=STRANGER)
     rig.telegram.message("hello from a group", sender=OWNER, chat=-100)
@@ -22,6 +25,7 @@ def test_other_people_and_groups_are_dropped(rig):
     assert len(rig.model.requests) == 1
     assert rig.model.requests[0]["messages"] == [{"role": "user", "content": "hello"}]
     assert len(rig.telegram.sent) == 1
+    assert f"dropped an update from user id {STRANGER}" in capsys.readouterr().out  # the README uses it to find an id
 
 
 def test_everything_is_sent_to_the_owner_without_link_previews(rig):
@@ -53,6 +57,19 @@ def test_the_conversation_continues_until_start(rig):
     assert [m["content"] for m in rig.model.requests[2]["messages"]] == ["three"]
 
 
+def test_the_history_goes_back_to_the_model_unchanged(rig):
+    """The API refuses thinking blocks when anything before them was edited."""
+    rig.model.will(thinking("signed"), text("Looking."), tool("read_file", path="a"))
+    rig.telegram.message("hello")
+    rig.model.wait_for_requests(2)
+    before, after = rig.model.requests
+    assert after["messages"][:1] == before["messages"]
+    assert (after["system"], after["tools"]) == (before["system"], before["tools"])
+    kept = after["messages"][1]["content"]
+    assert kept[:2] == [thinking("signed"), text("Looking.")]
+    assert kept[2]["id"] == after["messages"][2]["content"][0]["tool_use_id"]
+
+
 def test_model_command(rig):
     rig.telegram.message("/model")
     assert "Model: test-model\nRequests go to: 127.0.0.1" in rig.said("Model:")["text"]
@@ -74,6 +91,16 @@ def test_stop_denies_the_pending_call(rig):
     rig.model.wait_for_requests(2)
     results = rig.model.requests[1]["messages"][-2]["content"]
     assert [result["type"] for result in results] == ["tool_result"] * 2
+
+
+def test_after_stop_nothing_more_is_sent_to_the_runner(rig):
+    """/stop can come between the tap and the run."""
+    stopped, running = threading.Event(), threading.Event()
+    stopped.set()
+    command = encode(tool="run_command", args={"command": "echo ran >> count"})
+    assert call_runner(rig.daemon.agent.config.socket, command, stopped)["text"] == "Stopped by the owner. Nothing ran."
+    assert call_runner(rig.daemon.agent.config.socket, command, running)["ok"]
+    assert (rig.workspace / "count").read_text() == "ran\n"
 
 
 def test_stop_kills_the_running_command(rig):

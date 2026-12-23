@@ -1,6 +1,7 @@
 """Stand-ins for the two outside services, Telegram and the model API, as real HTTP servers on localhost."""
 import email
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +39,13 @@ class Server:
         self.http.server_close()
 
 
+def cleaned(text):
+    """What Telegram does to a message (clean_input_string and fix_formatted_text in its library TDLib):
+    some characters are dropped, tabs become spaces and blank space at the end is cut."""
+    text = re.sub("[\r\u2028-\u202e\u030a\u0333\u033f]", "", text).replace("\t", " ")
+    return re.sub(r"\s+(</pre>)?$", r"\1", text)
+
+
 class FakeTelegram(Server):
     def __init__(self):
         self.updates, self.sent, self.failing, self.closed = [], [], {}, False
@@ -64,6 +72,8 @@ class FakeTelegram(Server):
             if self.failing.get(method):
                 code, extra = self.failing[method].pop(0)
                 return handler.reply(code, json.dumps({"ok": False, "description": "test", **extra}).encode())
+            if "text" in params:
+                params["text"] = cleaned(params["text"])
             self.sent.append({"method": method, "document": document, **params})
             self.changed.notify_all()
             handler.reply(200, json.dumps({"ok": True, "result": {"message_id": len(self.sent)}}).encode())
@@ -90,6 +100,10 @@ class FakeTelegram(Server):
 
 def text(content):
     return {"type": "text", "text": content}
+
+
+def thinking(signature):
+    return {"type": "thinking", "thinking": "", "signature": signature}
 
 
 def tool(name, /, **args):
@@ -138,6 +152,9 @@ def stream(blocks, stop):
     for index, block in enumerate(blocks):
         if block["type"] == "text":
             start, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": block["text"]}
+        elif block["type"] == "thinking":
+            start = {"type": "thinking", "thinking": "", "signature": ""}
+            delta = {"type": "signature_delta", "signature": block["signature"]}
         else:
             start = {"type": "tool_use", "id": f"toolu_{time.monotonic_ns()}_{index}", "name": block["name"], "input": {}}
             raw = block.get("raw", json.dumps(block["input"]))

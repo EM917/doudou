@@ -1,6 +1,7 @@
 """The owner's Telegram chat: a small Bot API client, and messages that are never cut without a word."""
 import html
 import json
+import re
 import secrets
 import sys
 import time
@@ -8,6 +9,8 @@ import urllib.error
 import urllib.request
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
+# Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
+UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
 class TelegramError(Exception):
@@ -21,8 +24,8 @@ def units(text):
 
 
 def visible(text):
-    """Replace characters a phone would hide or reorder, such as a right-to-left override."""
-    return "".join(c if c.isprintable() or c in "\n\t" else f"<U+{ord(c):04X}>" for c in text)
+    """Spell out characters that a phone would hide or reorder, and those that Telegram drops or changes."""
+    return "".join(c if c == "\n" or c.isprintable() and not UNSEEN.match(c) else f"<U+{ord(c):04X}>" for c in text)
 
 
 class Phone:
@@ -79,7 +82,7 @@ class Phone:
         return self.call("sendDocument", params | {"caption": caption}, file=f"{text}\n{block}")["message_id"]
 
     def tell(self, text, block=""):
-        """Send something no decision depends on. If Telegram is down, the log still has it."""
+        """Send something no decision depends on. If that fails, say so in the daemon's output and go on."""
         self._try(self.send, text, block)
 
     def remove_buttons(self, message):

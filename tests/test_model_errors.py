@@ -1,4 +1,6 @@
 """Bad news from the model never ends the daemon and never gets around the gate."""
+import json
+
 import pytest
 from conftest import wait_until
 from fakes import stream, text, tool
@@ -16,6 +18,8 @@ def nothing_ran_and_the_next_message_works(rig):
     rig.model.will(text("still here"))
     rig.telegram.message("hello again")
     rig.said("still here")
+    blocks = [block for m in rig.model.requests[-1]["messages"] if m["role"] == "assistant" for block in m["content"]]
+    assert not [block for block in blocks if block["type"] == "tool_use"]  # unanswered, so the API would refuse them
 
 
 @pytest.mark.parametrize("code, kind, said", [
@@ -51,11 +55,28 @@ def test_a_connection_that_drops_mid_reply(rig):
     nothing_ran_and_the_next_message_works(rig)
 
 
+def test_an_error_in_the_middle_of_a_reply(rig):
+    error = {"type": "error", "error": {"type": "overloaded_error", "message": "test"}}
+    body = stream((CANARY,), "tool_use").replace(b"event: message_delta", f"event: error\ndata: {json.dumps(error)}\n\nevent: x".encode())
+    rig.model.replies.append(lambda handler: handler.reply(200, body, "text/event-stream"))
+    rig.telegram.message("hello")
+    rig.said("The API returned an error")
+    nothing_ran_and_the_next_message_works(rig)
+
+
+def test_an_answer_that_is_not_from_the_messages_api(rig):
+    rig.model.replies.append(lambda handler: handler.reply(200, b"<html>Sign in to this network</html>", "text/html"))
+    rig.telegram.message("hello")
+    rig.said("Internal error")
+    nothing_ran_and_the_next_message_works(rig)
+
+
 @pytest.mark.parametrize("stop, said", [
     ("max_tokens", "ended early: max_tokens"),
     ("refusal", "The model declined this request"),
     ("schema_enforcement_failed", "ended early: schema_enforcement_failed"),
     ("something_new", "ended early: something_new"),
+    ("end_turn", "Let me"),
     (None, "ended early: None"),
 ])
 def test_a_call_in_a_reply_that_ended_early_is_logged_and_not_run(rig, stop, said):

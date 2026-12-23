@@ -36,6 +36,8 @@ def problem_with(name, args):
 
 def call_runner(path, payload, cancel):
     """Send one request to the runner and wait. Setting `cancel` hangs up, and the runner then kills the command."""
+    if cancel.is_set():
+        return {"ok": False, "text": "Stopped by the owner. Nothing ran."}
     with socket.socket(socket.AF_UNIX) as runner:
         try:
             runner.connect(str(path))

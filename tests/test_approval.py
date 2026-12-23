@@ -161,10 +161,21 @@ def test_the_switch_to_a_file_is_exactly_at_the_limit(extra, method):
     assert calls[0][0] == method
 
 
-def test_hidden_characters_are_made_visible(rig):
-    card = ask(rig, tool("run_command", command="echo \u202egnp.exe\u200b"))
-    assert "echo <U+202E>gnp.exe<U+200B>" in card["shown"]
+@pytest.mark.parametrize("command, shown", [
+    ("echo \u202egnp.exe\u200b", "echo <U+202E>gnp.exe<U+200B>"),
+    ("printf 'a\tb'\r", "printf 'a<U+0009>b'<U+000D>"),  # Telegram makes a tab a space and drops the other
+    ("touch a\u030a", "touch a<U+030A>"),  # Telegram drops this accent
+    ("touch a\u3164\ufe01", "touch a<U+3164><U+FE01>"),  # blank on a screen
+])
+def test_hidden_characters_are_made_visible(rig, command, shown):
+    card = ask(rig, tool("run_command", command=command))
+    assert f"command:\n{shown}\n" in card["shown"]
     assert "Hidden or unusual characters" in card["text"]
+
+
+def test_blank_space_at_the_end_is_not_lost(rig):
+    """Telegram cuts it, so a last line marks where the text ends."""
+    assert ask(rig, tool("run_command", command="echo a \n\n"))["shown"].endswith("command:\necho a \n\n\n(end)")
 
 
 def test_if_the_card_cannot_be_sent_nothing_runs(rig):
@@ -191,7 +202,7 @@ def test_a_write_shows_a_diff_and_waits(rig):
 
 def test_a_new_file_is_shown_whole(rig):
     card = ask(rig, tool("write_file", path="new/file.txt", content="all of it\n"))
-    assert "(new file)" in card["text"] and "all of it" in card["text"]
+    assert "(new file)\n\nall of it\n\n(end)" in card["shown"]
     rig.telegram.tap(card["approve"])
     rig.said("#1 approved")
     assert (rig.workspace / "new/file.txt").read_text() == "all of it\n"
@@ -220,6 +231,7 @@ def test_reads_run_without_asking_and_are_logged(rig):
 def test_each_call_in_one_reply_gets_its_own_card(rig):
     first = ask(rig, text("Two steps."), tool("run_command", command="touch one"),
                 tool("run_command", command="touch two"))
+    assert rig.telegram.sent[0]["text"] == "Two steps."  # what the model said about the calls comes before the card
     rig.telegram.tap(first["approve"])
     second = rig.card(after=first["next"])
     rig.telegram.tap(second["deny"])
