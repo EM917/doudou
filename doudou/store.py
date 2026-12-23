@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model
 class Store:
     def __init__(self, folder):
         self.folder, self.path = folder, folder / "log.db"
-        folder.mkdir(mode=0o700, exist_ok=True)
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o700)  # for this user alone
         self._create()
 
     def _create(self):

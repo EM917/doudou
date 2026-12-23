@@ -157,6 +157,7 @@ def test_the_real_entry_point(make_rig, monkeypatch):
     monkeypatch.setattr(daemon, "Phone", functools.partial(Phone, api=rig.telegram.url))
     monkeypatch.setenv("ANTHROPIC_BASE_URL", rig.model.url)
     monkeypatch.setattr(sys, "argv", ["daemon", str(rig.config_file)])
+    (rig.home / "data").mkdir(mode=0o755)
     before = os.umask(0o022)
     try:
         rig.poll_in_background(daemon.main)

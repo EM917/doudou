@@ -106,9 +106,10 @@ class Daemon:
         elif name == "/tools":
             self.set_tool(rest.split())
         elif name == "/model" and not rest:
-            models = [f"{number} {model.name} at {model.host}" for number, model in enumerate(self.agent.models.values(), 1)]
-            self.phone.tell(f"{self.where()}\n\n" + "\n".join(models) + "\n\n/model and a number switches, and starts a "
-                            "new conversation. To add a model, edit config.toml on the computer.")
+            models = "\n".join(f"{number} {model.name} at {model.host}"
+                               for number, model in enumerate(self.agent.models.values(), 1))
+            self.phone.tell(f"{self.where()}\n\n{models}\n\n/model and a number switches, and starts a new "
+                            "conversation. To add a model, edit config.toml on the computer.")
         elif name == "/export":
             self.phone.tell(f"Written on the computer, and not sent here:\n{self.store.export()}")
         elif self.busy():
@@ -118,8 +119,8 @@ class Daemon:
         elif name == "/delete":
             approval = self.wipe.open(b"delete")
             self.phone.send("Erase the log, the record of sent requests and this conversation from the computer?\n"
-                            "This cannot be undone. It does not touch your workspace, your exports or your tool settings, "
-                            "nor the copies that Telegram and a cloud model's provider hold.",
+                            "This cannot be undone. It does not touch your workspace, your exports or your tool "
+                            "settings, nor the copies that Telegram and a cloud model's provider hold.",
                             buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
         elif name == "/start":
             self.agent.start_over()
@@ -150,7 +151,7 @@ class Daemon:
             if level == "off":
                 self.gate.settle("denied: a tool was turned off")
         lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})" for tool, levels in LEVELS.items()]
-        self.phone.tell("\n".join(lines) + f"\n\n/tools read_file ask makes that tool stricter. To loosen one: {LOOSEN}")
+        self.phone.tell("\n".join(lines) + "\n\n/tools read_file ask makes that tool stricter. To loosen one:\n" + LOOSEN)
 
     def delete(self):
         if self.busy():
@@ -170,7 +171,8 @@ class Daemon:
         if not number:
             lines = [f"#{row['id']} {clock(row['asked'])} {row['tool']}: {outcome(row)}\n  {brief(row['args'])}"
                      for row in reversed(self.store.recent("calls"))]
-            self.phone.tell("Last tool calls. /log and a number shows one in full.", visible("\n".join(lines) or "(none)"))
+            self.phone.tell("Last tool calls. /log and a number shows one in full.",
+                            visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("calls", int(number)):
             self.phone.tell(f"#{row['id']} {outcome(row)}\nTool: {visible(row['tool'])}\n"
                             f"Model: {row['model']} at {row['host']}\nAsked: {clock(row['asked'])}\n"
@@ -213,6 +215,7 @@ def outcome(row):
 
 
 def brief(text):
+    text = text.replace("\n", " ")
     return text if len(text) <= 60 else text[:60] + "..."
 
 

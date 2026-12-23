@@ -14,8 +14,9 @@ SYSTEM = """You are Doudou, an assistant that works in one folder, the workspace
 The owner talks to you from a phone through Telegram.
 
 write_file and run_command wait until the owner has seen the exact arguments and tapped Approve. The owner may \
-have set read_file to wait too, and can turn any tool off. Make each call easy to judge on a small screen: one purpose per command, and no unrelated steps chained \
-together. If a call is denied, do not try it again in another form. Say what you wanted to do and ask.
+have set read_file to wait too, and can turn any tool off. Make each call easy to judge on a small screen: one \
+purpose per command, and no unrelated steps chained together. If a call is denied, do not try it again in another \
+form. Say what you wanted to do and ask.
 
 If the workspace has a file named ABOUT.md, the owner wrote it to tell you who they are and what they are working \
 on. Read it before you start on the opening request of a conversation.
@@ -88,7 +89,8 @@ class Agent:
         except anthropic.RateLimitError:
             problem = "The rate limit was reached. Try again later."
         except anthropic.BadRequestError as error:
-            problem = f"{self.model.host} rejected the request: {error.message}\nIf the conversation is too long, send /start."
+            problem = (f"{self.model.host} rejected the request: {error.message}\n"
+                       "If the conversation is too long, send /start.")
         except anthropic.APIStatusError as error:
             problem = f"{self.model.host} returned an error: {error.message}"
         except anthropic.APIConnectionError as error:
@@ -174,7 +176,8 @@ class Agent:
         if request["tool"] == "write_file":
             target, was = request["expect"]["target"], request["expect"]["sha256"]
             state = "new file" if was is None else "replaces a file that is not text" if old is None else "file exists"
-            block = f"path: {quote(args['path'])}\nwrites to: {quote(target)} ({state})\n\n" + changes(old, args["content"])
+            block = (f"path: {quote(args['path'])}\nwrites to: {quote(target)} ({state})\n\n"
+                     + changes(old, args["content"]))
         else:
             block = f"command:\n{args['command']}" if "command" in args else f"path: {quote(args['path'])}"
         shown = visible(block)
