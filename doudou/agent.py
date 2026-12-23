@@ -4,17 +4,17 @@ import json
 
 import anthropic
 
+from doudou.models import Model
 from doudou.phone import visible
-from doudou.tools import READS, TOOLS, call_runner, problem_with
+from doudou.tools import TOOLS, call_runner, problem_with
 
-MAX_TOKENS = 64_000
 MAX_MODEL_CALLS = 50  # per message from the owner; reads do not ask, so something has to end a loop
 
 SYSTEM = """You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
 The owner talks to you from a phone through Telegram.
 
-read_file runs at once. write_file and run_command wait until the owner has seen the exact arguments and tapped \
-Approve. Make each call easy to judge on a small screen: one purpose per command, and no unrelated steps chained \
+write_file and run_command wait until the owner has seen the exact arguments and tapped Approve. The owner may \
+have set read_file to wait too, and can turn any tool off. Make each call easy to judge on a small screen: one purpose per command, and no unrelated steps chained \
 together. If a call is denied, do not try it again in another form. Say what you wanted to do and ask.
 
 If the workspace has a file named ABOUT.md, the owner wrote it to tell you who they are and what they are working \
@@ -38,13 +38,20 @@ def words(response):
 
 
 class Agent:
-    def __init__(self, config, client, phone, store, gate):
-        self.config, self.client, self.phone, self.store, self.gate = config, client, phone, store, gate
-        self.host = client.base_url.host
+    def __init__(self, config, phone, store, gate, choices):
+        self.socket, self.phone, self.store, self.gate, self.choices = config.socket, phone, store, gate, choices
+        self.models = {name: Model(name, config, store) for name in config.models}
+        self.start_over()
+
+    def start_over(self):
+        """Begin a new conversation with the chosen model. A model never gets what was said to another one."""
+        self.model = self.models[self.choices.model]
         self.messages = []  # kept in memory; append-only, because thinking blocks are tied to what came before
 
     def run(self, text, cancel):
         """Work on one message from the owner until the model is done or `cancel` is set."""
+        if not self.messages:  # fixed for the whole conversation, for the same reason; run_tool checks each call
+            self.tools = [tool for tool in TOOLS if self.choices.level(tool["name"]) != "off"]
         self.messages.append({"role": "user", "content": text})
         for _ in range(MAX_MODEL_CALLS):
             response = self.ask_model(cancel)
@@ -66,9 +73,10 @@ class Agent:
     def ask_model(self, cancel):
         """One model request. Any failure is reported to the phone and returns None, so no tool runs."""
         try:
-            with self.client.messages.stream(
-                    model=self.config.model, max_tokens=MAX_TOKENS, system=SYSTEM, tools=TOOLS,
-                    messages=self.messages, cache_control={"type": "ephemeral"}) as stream:
+            if self.model.runs_elsewhere():
+                self.phone.tell(f"Ollama would pass {self.model.name} on to another server. Nothing was sent to it.")
+                return None
+            with self.model.stream(system=SYSTEM, tools=self.tools, messages=self.messages) as stream:
                 for _ in stream:
                     if cancel.is_set():
                         return None
@@ -76,15 +84,15 @@ class Agent:
         except anthropic.AuthenticationError:
             problem = "The API key was rejected."
         except anthropic.NotFoundError:
-            problem = f"The API does not know the model {self.config.model}."
+            problem = f"{self.model.host} does not know the model {self.model.name}."
         except anthropic.RateLimitError:
-            problem = "The API rate limit was reached. Try again later."
+            problem = "The rate limit was reached. Try again later."
         except anthropic.BadRequestError as error:
-            problem = f"The API rejected the request: {error.message}\nIf the conversation is too long, send /start."
+            problem = f"{self.model.host} rejected the request: {error.message}\nIf the conversation is too long, send /start."
         except anthropic.APIStatusError as error:
-            problem = f"The API returned an error: {error.message}"
-        except anthropic.APIConnectionError:
-            problem = "The API could not be reached."
+            problem = f"{self.model.host} returned an error: {error.message}"
+        except anthropic.APIConnectionError as error:
+            problem = f"{self.model.host} could not be reached ({type(error.__cause__).__name__})."
         except ValueError:
             problem = "The model sent a tool call that is not valid JSON."
         self.phone.tell(f"{problem}\nNo tool call from this reply ran.")
@@ -93,7 +101,7 @@ class Agent:
     def finish(self, response, calls):
         """The reply ended without a request to run tools. A call inside a cut reply is logged, never run."""
         for block in calls:
-            call = self.store.record(self.config.model, self.host, block.name, block.input)
+            call = self.store.record(self.model.name, self.model.host, block.name, block.input)
             self.store.decide(call, "rejected", result=f"The reply ended early: {response.stop_reason}.")
         text = words(response)
         if response.stop_reason == "end_turn":
@@ -110,14 +118,17 @@ class Agent:
     def run_tool(self, block, cancel):
         """Log one tool call, get a decision, run it if allowed, and return the result for the model."""
         name, args = block.name, block.input
-        call = self.store.record(self.config.model, self.host, name, args)
+        call = self.store.record(self.model.name, self.model.host, name, args)
         ok, text = False, problem_with(name, args)
         if text:
             self.store.decide(call, "rejected", result=text)
         elif cancel.is_set():
             self.store.decide(call, "denied: stopped by the owner")
             text = "Stopped by the owner. Nothing ran."
-        elif name in READS:
+        elif self.choices.level(name) == "off":
+            self.store.decide(call, "denied: the tool is off")
+            text = "The owner turned this tool off. Nothing ran."
+        elif self.choices.level(name) == "log":  # only read_file can be set to this
             payload = encode(tool=name, args=args)
             self.store.decide(call, "read, not asked")
             ok, text = self.execute(call, payload, cancel)
@@ -129,7 +140,7 @@ class Agent:
         request = {"tool": name, "args": args}
         old = None
         if name == "write_file":
-            now = call_runner(self.config.socket, encode(tool="current", args={"path": args["path"]}), cancel)
+            now = call_runner(self.socket, encode(tool="current", args={"path": args["path"]}), cancel)
             if not now["ok"]:
                 self.store.decide(call, "rejected", result=now["text"])
                 return False, now["text"]
@@ -144,6 +155,8 @@ class Agent:
             raise
         if cancel.is_set():  # /stop came in before the gate was open
             self.gate.settle("denied: stopped by the owner")
+        if self.choices.level(name) == "off":  # so did /tools
+            self.gate.settle("denied: a tool was turned off")
         decision = self.gate.wait(approval)
         self.store.decide(call, decision, approval.digest)
         self.phone.remove_buttons(message)
@@ -151,7 +164,8 @@ class Agent:
             self.phone.tell(f"#{call} {decision}. Nothing ran.")
             return False, f"This call was {decision}. Nothing ran."
         ok, text = self.execute(call, payload, cancel)
-        self.phone.tell(f"#{call} approved. {text.splitlines()[0]}\n/log {call} shows the details.")
+        summary = "Read." if ok and name == "read_file" else text.splitlines()[0]
+        self.phone.tell(f"#{call} approved. {summary}\n/log {call} shows the details.")
         return ok, text
 
     def show_card(self, call, payload, old, approval):
@@ -162,18 +176,18 @@ class Agent:
             state = "new file" if was is None else "replaces a file that is not text" if old is None else "file exists"
             block = f"path: {quote(args['path'])}\nwrites to: {quote(target)} ({state})\n\n" + changes(old, args["content"])
         else:
-            block = "\n".join(f"{key}:\n{value}" for key, value in args.items())
+            block = f"command:\n{args['command']}" if "command" in args else f"path: {quote(args['path'])}"
         shown = visible(block)
         note = "" if shown == block else "\nHidden or unusual characters are shown as <U+...>."
         return self.phone.send(
-            f"#{call} Approve this call?\nTool: {request['tool']}\nModel: {self.config.model} at {self.host}\n"
+            f"#{call} Approve this call?\nTool: {request['tool']}\nModel: {self.model.name} at {self.model.host}\n"
             f"Digest: {approval.digest[:12]}\nNo answer in {self.gate.seconds} seconds means no.{note}",
             f"{shown}\n(end)",  # Telegram cuts blank space at the end of a message, so end with a word
             buttons=[("Approve", approval.button("a")), ("Deny", approval.button("d"))])
 
     def execute(self, call, payload, cancel):
         self.store.start(call)
-        reply = call_runner(self.config.socket, payload, cancel)
+        reply = call_runner(self.socket, payload, cancel)
         self.store.finish(call, reply["ok"], reply["text"])
         return reply["ok"], reply["text"]
 

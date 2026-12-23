@@ -24,7 +24,7 @@ def test_other_people_and_groups_are_dropped(rig, capsys):
     rig.said("ok")
     assert len(rig.model.requests) == 1
     assert rig.model.requests[0]["messages"] == [{"role": "user", "content": "hello"}]
-    assert len(rig.telegram.sent) == 1
+    assert len(rig.telegram.sent) == 2  # that it started, and the answer
     assert f"dropped an update from user id {STRANGER}" in capsys.readouterr().out  # the README uses it to find an id
 
 
@@ -45,11 +45,11 @@ def test_a_long_reply_arrives_whole(rig):
 def test_the_conversation_continues_until_start(rig):
     rig.telegram.message("one")
     rig.said("ok")
-    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.idle()
     rig.telegram.message("two")
     rig.model.wait_for_requests(2)
     assert [m["role"] for m in rig.model.requests[1]["messages"]] == ["user", "assistant", "user"]
-    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.idle()
     rig.telegram.message("/start")
     rig.said("New conversation.")
     rig.telegram.message("three")
@@ -70,9 +70,15 @@ def test_the_history_goes_back_to_the_model_unchanged(rig):
     assert kept[2]["id"] == after["messages"][2]["content"][0]["tool_use_id"]
 
 
-def test_model_command(rig):
-    rig.telegram.message("/model")
-    assert "Model: test-model\nRequests go to: 127.0.0.1" in rig.said("Model:")["text"]
+def test_it_says_when_it_starts_and_where_messages_go(rig):
+    assert "Doudou started" in rig.said("Model: claude-test\nRequests go to: 127.0.0.1")["text"]
+
+
+def test_an_internal_error_in_a_command_is_reported(rig):
+    rig.telegram.message("/log 99999999999999999999")
+    rig.said("Internal error (OverflowError)")
+    rig.telegram.message("/log 1")
+    rig.said("There is no call 1.")
 
 
 def test_stop_denies_the_pending_call(rig):
@@ -81,7 +87,7 @@ def test_stop_denies_the_pending_call(rig):
     card = rig.card()
     rig.telegram.message("/stop")
     rig.said("#1 denied: stopped by the owner. Nothing ran.")
-    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.idle()
     rig.telegram.tap(card["approve"])
     rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery")
     assert [row["decision"] for row in rig.rows()] == ["denied: stopped by the owner"] * 2
@@ -98,8 +104,8 @@ def test_after_stop_nothing_more_is_sent_to_the_runner(rig):
     stopped, running = threading.Event(), threading.Event()
     stopped.set()
     command = encode(tool="run_command", args={"command": "echo ran >> count"})
-    assert call_runner(rig.daemon.agent.config.socket, command, stopped)["text"] == "Stopped by the owner. Nothing ran."
-    assert call_runner(rig.daemon.agent.config.socket, command, running)["ok"]
+    assert call_runner(rig.daemon.agent.socket, command, stopped)["text"] == "Stopped by the owner. Nothing ran."
+    assert call_runner(rig.daemon.agent.socket, command, running)["ok"]
     assert (rig.workspace / "count").read_text() == "ran\n"
 
 
@@ -126,17 +132,17 @@ def test_a_message_during_a_task_does_not_start_another(rig):
 def test_an_update_that_telegram_repeats_is_handled_once(rig, monkeypatch):
     real = rig.daemon.phone.updates
     monkeypatch.setattr(rig.daemon.phone, "updates", lambda offset: [u for u in real(offset) for _ in range(2)])
-    rig.telegram.message("/model")
-    rig.said("Model:")
+    rig.telegram.message("/tools")
+    rig.said("run_command: ask")
     rig.telegram.message("/log")
     rig.said("Last tool calls.")
-    assert len([item for item in rig.telegram.sent if "Model:" in item["text"]]) == 1
+    assert len([item for item in rig.telegram.sent if "run_command: ask" in item["text"]]) == 1
 
 
 def test_a_rate_limited_message_is_sent_again(rig):
     rig.telegram.failing["sendMessage"] = [(429, {"parameters": {"retry_after": 1}})]
-    rig.telegram.message("/model")
-    rig.said("Model: test-model")
+    rig.telegram.message("/tools")
+    rig.said("run_command: ask")
 
 
 def test_a_rejected_bot_token_ends_the_daemon(make_rig):
@@ -158,7 +164,7 @@ def test_the_real_entry_point(make_rig, monkeypatch):
         rig.said("ok")
     finally:
         os.umask(before)
-    assert rig.model.requests[0]["model"] == "test-model"
+    assert rig.model.requests[0]["model"] == "claude-test"
     assert (rig.home / "data").stat().st_mode & 0o777 == 0o700
     assert (rig.home / "data" / "log.db").stat().st_mode & 0o777 == 0o600
 

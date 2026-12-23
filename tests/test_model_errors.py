@@ -14,7 +14,7 @@ def nothing_ran_and_the_next_message_works(rig):
     assert not (rig.workspace / "canary").exists()
     assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
     assert all(row["started"] is None for row in rig.rows())
-    wait_until(lambda: not rig.daemon.task.is_alive())
+    rig.idle()
     rig.model.will(text("still here"))
     rig.telegram.message("hello again")
     rig.said("still here")
@@ -23,12 +23,12 @@ def nothing_ran_and_the_next_message_works(rig):
 
 
 @pytest.mark.parametrize("code, kind, said", [
-    (400, "invalid_request_error", "The API rejected the request"),
+    (400, "invalid_request_error", "rejected the request"),
     (401, "authentication_error", "The API key was rejected"),
-    (404, "not_found_error", "The API does not know the model test-model"),
+    (404, "not_found_error", "does not know the model claude-test"),
     (429, "rate_limit_error", "rate limit"),
-    (500, "api_error", "The API returned an error"),
-    (529, "overloaded_error", "The API returned an error"),
+    (500, "api_error", "returned an error"),
+    (529, "overloaded_error", "returned an error"),
 ])
 def test_api_errors_are_reported(rig, code, kind, said):
     rig.model.will_fail(code, kind)
@@ -60,7 +60,7 @@ def test_an_error_in_the_middle_of_a_reply(rig):
     body = stream((CANARY,), "tool_use").replace(b"event: message_delta", f"event: error\ndata: {json.dumps(error)}\n\nevent: x".encode())
     rig.model.replies.append(lambda handler: handler.reply(200, body, "text/event-stream"))
     rig.telegram.message("hello")
-    rig.said("The API returned an error")
+    rig.said("returned an error")
     nothing_ran_and_the_next_message_works(rig)
 
 

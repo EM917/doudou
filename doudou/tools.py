@@ -1,8 +1,6 @@
-"""The three tools: what the model is told, the input check, and the call to the runner."""
+"""The three tools: what the model is told about them, the input check, and the call to the runner."""
 import json
 import socket
-
-READS = {"read_file"}  # every tool that is not listed here asks the owner
 
 
 def _tool(name, description, **arguments):

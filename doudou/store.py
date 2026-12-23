@@ -1,19 +1,25 @@
-"""The action log: one SQLite row per tool call, written before anything runs."""
+"""The records on this computer: one row per tool call and one per model request, written before anything happens."""
 import json
 import sqlite3
 import time
 from contextlib import closing
 
-COLUMNS = """id INTEGER PRIMARY KEY, asked REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
-tool TEXT NOT NULL, args TEXT NOT NULL, digest TEXT, decision TEXT, decided REAL,
-started REAL, finished REAL, ok INTEGER, result TEXT"""
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, asked REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
+    tool TEXT NOT NULL, args TEXT NOT NULL, digest TEXT, decision TEXT, decided REAL,
+    started REAL, finished REAL, ok INTEGER, result TEXT);
+CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
+    earlier INTEGER NOT NULL, body TEXT NOT NULL);
+"""
 
 
 class Store:
-    def __init__(self, path):
-        self.path = path
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        self._run(f"CREATE TABLE IF NOT EXISTS calls ({COLUMNS})")
+    def __init__(self, folder):
+        self.path = folder / "log.db"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        self.last = []  # the messages of the latest request
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript(SCHEMA)
 
     def _run(self, sql, values=()):
         # A new connection each time: the agent thread writes while the poll thread reads.
@@ -43,9 +49,27 @@ class Store:
             self.decide(row["id"], "denied: the daemon restarted")
         return [row["id"] for row in rows]
 
-    def recent(self, count=10):
-        return self._run("SELECT * FROM calls ORDER BY id DESC LIMIT ?", (count,))[1]
+    def sent(self, model, host, body):
+        """Each request repeats the conversation so far. If it starts with all messages of the row before,
+        store only the new ones, and in `earlier` how many were left out."""
+        messages = body["messages"]
+        earlier = len(self.last) if messages[:len(self.last)] == self.last else 0
+        self._run("INSERT INTO sent (at, model, host, earlier, body) VALUES (?, ?, ?, ?, ?)",
+                  (time.time(), model, host, earlier, json.dumps({**body, "messages": messages[earlier:]})))
+        self.last = messages
 
-    def get(self, call):
-        rows = self._run("SELECT * FROM calls WHERE id = ?", (call,))[1]
+    def request(self, number):
+        """The whole body of one request, as it was sent, or None."""
+        rows = self._run("SELECT * FROM sent WHERE id <= ? AND id >= (SELECT max(id) FROM sent WHERE id <= ? AND "
+                         "earlier = 0) ORDER BY id", (number, number))[1]
+        if not rows or rows[-1]["id"] != number:
+            return None
+        bodies = [json.loads(row["body"]) for row in rows]
+        return {**bodies[-1], "messages": [message for body in bodies for message in body["messages"]]}
+
+    def recent(self, table, count=10):
+        return self._run(f"SELECT * FROM {table} ORDER BY id DESC LIMIT ?", (count,))[1]
+
+    def get(self, table, number):
+        rows = self._run(f"SELECT * FROM {table} WHERE id = ?", (number,))[1]
         return rows[0] if rows else None

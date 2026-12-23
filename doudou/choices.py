@@ -1,0 +1,44 @@
+"""What the owner chose on the phone: a model from the list, and stricter tool settings.
+
+The file outlives a restart, so that cannot loosen a tool. Only someone at the
+computer can, by deleting the file.
+"""
+import json
+import os
+
+from doudou.config import LEVELS, ConfigError
+
+
+class Choices:
+    def __init__(self, config):
+        self.config, self.path = config, config.data / "phone.json"
+        self.model, self.tools = config.models[0], {}
+        if self.path.exists():
+            try:
+                saved = json.loads(self.path.read_text())
+                self.tools = {name: LEVELS[name][LEVELS[name].index(level)] for name, level in saved["tools"].items()}
+                if saved["model"] in config.models:
+                    self.model = saved["model"]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ConfigError(f"{self.path} is damaged. Delete it to go back to config.toml.") from None
+
+    def level(self, tool):
+        """The stricter of the two settings, in config.toml and on the phone."""
+        return max(self.config.tools[tool], self.tools.get(tool, LEVELS[tool][0]), key=LEVELS[tool].index)
+
+    def tighten(self, tool, level):
+        """Return False, and change nothing, if this would loosen the tool."""
+        if LEVELS[tool].index(level) < LEVELS[tool].index(self.level(tool)):
+            return False
+        self.tools[tool] = level
+        self.save()
+        return True
+
+    def pick(self, model):
+        self.model = model
+        self.save()
+
+    def save(self):
+        draft = self.path.with_suffix(".new")
+        draft.write_text(json.dumps({"model": self.model, "tools": self.tools}))
+        os.replace(draft, self.path)

@@ -3,8 +3,22 @@
 # Your numeric Telegram user id. Updates from anyone else are dropped.
 allowed_user_id = 0
 
-# Any Claude model id from https://platform.claude.com/docs/en/about-claude/models/overview
-model = "claude-opus-5-6"
+# The models you trust. The phone can switch between these and no others; a fresh install starts with the top one.
+#   "claude-..."  goes to the Claude API: https://platform.claude.com/docs/en/about-claude/models/overview
+#   "ollama/..."  goes to Ollama on this computer, for example "ollama/qwen3.5:9b"
+models = ["claude-opus-5-6"]
+
+# true: refuse to start if a model in the list is not on this computer.
+local_only = false
 
 # No answer to an approval card in this many seconds means no.
 approval_timeout_seconds = 300
+
+# Where Ollama listens. It has to be this computer. In Docker, use http://host.docker.internal:11434
+# ollama_url = "http://127.0.0.1:11434"
+
+# What each tool may do. The phone can make these stricter, never looser.
+[tools]
+read_file = "log"    # "log": runs without asking, and is logged. "ask": waits for your Approve. "off"
+write_file = "ask"   # "ask" or "off"
+run_command = "ask"  # "ask" or "off"

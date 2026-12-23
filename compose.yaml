@@ -11,6 +11,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     depends_on: [runner]
+    extra_hosts: ["host.docker.internal:host-gateway"]  # so that it can reach Ollama on this computer
     volumes:
       - ./config.toml:/doudou/config.toml:ro
       - ./secrets.env:/doudou/secrets.env:ro

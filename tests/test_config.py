@@ -7,7 +7,7 @@ from conftest import REPO
 
 from doudou import config
 
-GOOD = 'allowed_user_id = 7\nmodel = "m"\napproval_timeout_seconds = 5\n'
+GOOD = 'allowed_user_id = 7\nmodels = ["claude-m"]\napproval_timeout_seconds = 5\n'
 
 
 @pytest.fixture

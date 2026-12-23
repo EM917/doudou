@@ -111,10 +111,11 @@ def tool(name, /, **args):
 
 
 class FakeModel(Server):
-    """Plays a list of replies. A reply is (blocks, stop_reason), or a function that answers the request itself."""
+    """Plays a list of replies. A reply is (blocks, stop_reason), or a function that answers the request itself.
+    Stands in for Ollama too: `details` is what its /api/show says about a model."""
 
     def __init__(self):
-        self.replies, self.requests = [], []
+        self.replies, self.requests, self.headers, self.details = [], [], [], {}
         super().__init__()
 
     def will(self, *blocks, stop=None):
@@ -126,7 +127,10 @@ class FakeModel(Server):
         self.replies.append(lambda handler: handler.reply(code, body))
 
     def answer(self, handler, body):
+        if handler.path == "/api/show":
+            return handler.reply(200, json.dumps(self.details).encode())
         with self.changed:
+            self.headers.append(str(handler.headers))
             self.requests.append(json.loads(body))
             self.changed.notify_all()
             reply = self.replies.pop(0) if self.replies else ((text("ok"),), "end_turn")

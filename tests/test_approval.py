@@ -109,8 +109,8 @@ def test_a_forged_button_does_nothing(rig, change):
 def test_a_tap_by_another_user_does_nothing(rig):
     card = ask(rig, tool("run_command", command="touch canary"))
     rig.telegram.tap(card["approve"], sender=STRANGER)
-    rig.telegram.message("/model")  # handled after the tap
-    rig.said("Requests go to")
+    rig.telegram.message("/tools")  # handled after the tap
+    rig.said("run_command: ask")
     assert rig.rows()[0]["decision"] is None
     assert not (rig.workspace / "canary").exists()
     assert not [item for item in rig.telegram.sent if item["method"] == "answerCallbackQuery"]
@@ -172,7 +172,7 @@ def test_what_runs_is_what_the_card_showed(rig, monkeypatch):
 def test_the_card_names_tool_arguments_model_and_host(rig):
     card = ask(rig, tool("run_command", command="cat a && b < c > d"))
     assert "Tool: run_command" in card["text"]
-    assert "Model: test-model at 127.0.0.1" in card["text"]
+    assert "Model: claude-test at 127.0.0.1" in card["text"]
     assert "command:\ncat a && b < c > d" in card["shown"]
 
 
@@ -266,7 +266,7 @@ def test_reads_run_without_asking_and_are_logged(rig):
 def test_each_call_in_one_reply_gets_its_own_card(rig):
     first = ask(rig, text("Two steps."), tool("run_command", command="touch one"),
                 tool("run_command", command="touch two"))
-    assert rig.telegram.sent[0]["text"] == "Two steps."  # what the model said about the calls comes before the card
+    assert rig.telegram.sent[1]["text"] == "Two steps."  # what the model said about the calls comes before the card
     rig.telegram.tap(first["approve"])
     second = rig.card(after=first["next"])
     rig.telegram.tap(second["deny"])

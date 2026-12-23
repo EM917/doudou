@@ -52,7 +52,7 @@ from doudou.agent import encode
 from doudou.store import Store
 from doudou.tools import call_runner
 c = config.load("/doudou/config.toml")
-Store(c.log).record("model", "host", "run_command", {})
+Store(c.data).record("model", "host", "run_command", {})
 request = encode(tool="run_command", args={"command": "touch from-runner"})
 reply = call_runner(c.socket, request, threading.Event())
 assert reply["ok"], reply

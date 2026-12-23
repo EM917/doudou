@@ -1,5 +1,6 @@
-"""The rig: the real daemon and a real runner process, between a fake Telegram and a fake model."""
+"""The rig: the real daemon and a real runner process, between a fake Telegram and two fake model servers."""
 import html
+import json
 import os
 import shutil
 import sqlite3
@@ -10,32 +11,32 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
-import anthropic
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fakes import OWNER, FakeModel, FakeTelegram  # noqa: E402
 
-from doudou import config  # noqa: E402
+from doudou import config, models  # noqa: E402
 from doudou.daemon import Daemon  # noqa: E402
 from doudou.phone import Phone  # noqa: E402
 
 REPO = Path(__file__).parent.parent
 RUNNER = REPO / "doudou" / "runner.py"
 os.environ["NO_PROXY"] = "127.0.0.1"
+models.RETRIES = 0
 for secret in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"):
     os.environ.pop(secret, None)
 
 # The daemon as its own process, so that a test can kill it.
 SPAWN = """
-import sys, anthropic
+import sys
 from doudou import config
 from doudou.daemon import Daemon
 from doudou.phone import Phone
 c = config.load(sys.argv[1])
-Daemon(c, Phone(c.telegram_token, c.allowed_user_id, sys.argv[2]),
-       anthropic.Anthropic(api_key=c.api_key, base_url=sys.argv[3], max_retries=0)).run()
+Daemon(c, Phone(c.telegram_token, c.allowed_user_id, sys.argv[2])).run()
 """
 
 
@@ -47,33 +48,36 @@ def wait_until(test, seconds=15):
 
 
 class Rig:
-    def __init__(self, timeout=30):
+    def __init__(self, timeout=30, models=("claude-test",), settings=""):
         self.home = Path(tempfile.mkdtemp(prefix="dd-")).resolve()  # short: a socket path has a length limit
         self.workspace = self.home / "workspace"
         self.workspace.mkdir()
         (self.home / "run").mkdir()
         self.config_file = self.home / "config.toml"
-        self.config_file.write_text(f'allowed_user_id = {OWNER}\nmodel = "test-model"\n'
-                                    f"approval_timeout_seconds = {timeout}\n")
+        self.telegram, self.model, self.ollama = FakeTelegram(), FakeModel(), FakeModel()
+        self.config_file.write_text(f"allowed_user_id = {OWNER}\nmodels = {json.dumps(models)}\n"
+                                    f"approval_timeout_seconds = {timeout}\n"
+                                    f'ollama_url = "{self.ollama.url}"\n{settings}\n')
         (self.home / "secrets.env").write_text("TELEGRAM_BOT_TOKEN=test-token\nANTHROPIC_API_KEY=test-key\n")
         for file in (self.config_file, self.home / "secrets.env"):
             file.chmod(0o600)
-        self.telegram, self.model = FakeTelegram(), FakeModel()
         self.processes, self.polling = [], None
         self.runner = self.start([sys.executable, str(RUNNER), str(self.workspace), str(self.home / "run/runner.sock")])
         wait_until((self.home / "run/runner.sock").exists)
 
-    def start(self, command):
-        process = subprocess.Popen(command, cwd=REPO, env={"PATH": os.environ["PATH"], "NO_PROXY": "127.0.0.1"},
-                                   stdout=subprocess.DEVNULL)
+    def start(self, command, **env):
+        process = subprocess.Popen(command, cwd=REPO, stdout=subprocess.DEVNULL,
+                                   env={"PATH": os.environ["PATH"], "NO_PROXY": "127.0.0.1", **env})
         self.processes.append(process)
         return process
 
     def start_daemon(self):
         c = config.load(self.config_file)
-        client = anthropic.Anthropic(api_key=c.api_key, base_url=self.model.url, max_retries=0)
-        self.daemon = Daemon(c, Phone(c.telegram_token, c.allowed_user_id, self.telegram.url), client)
+        with mock.patch.dict(os.environ, ANTHROPIC_BASE_URL=self.model.url):
+            self.daemon = Daemon(c, Phone(c.telegram_token, c.allowed_user_id, self.telegram.url))
+        start = len(self.telegram.sent)
         self.poll_in_background(self.daemon.run)
+        self.said("Doudou started", start)
 
     def poll_in_background(self, run):
         def poll():
@@ -86,8 +90,22 @@ class Rig:
 
     def spawn_daemon(self, before=""):
         """Start the daemon as a process. `before` is code that runs in it ahead of the daemon."""
-        return self.start([sys.executable, "-c", before + SPAWN, str(self.config_file), self.telegram.url,
-                           self.model.url])
+        return self.start([sys.executable, "-c", before + SPAWN, str(self.config_file), self.telegram.url],
+                          ANTHROPIC_BASE_URL=self.model.url)
+
+    def restart(self):
+        """Stop the daemon and start it again on the same folder. Return where the new one's messages start."""
+        with self.telegram.changed:
+            self.telegram.closed = True
+            self.telegram.changed.notify_all()
+        self.polling.join()
+        self.telegram.closed = False
+        start = len(self.telegram.sent)
+        self.start_daemon()
+        return start
+
+    def idle(self):
+        wait_until(lambda: not self.daemon.busy())
 
     def card(self, after=0):
         """Wait for an approval card. Return it with what the owner sees, its button data and where the next one starts."""
@@ -100,10 +118,10 @@ class Rig:
     def said(self, part, after=0):
         return self.telegram.wait(lambda item: part in item.get("text", ""), after)
 
-    def rows(self):
+    def rows(self, table="calls"):
         with closing(sqlite3.connect(self.home / "data" / "log.db")) as db:
             db.row_factory = sqlite3.Row
-            return [dict(row) for row in db.execute("SELECT * FROM calls ORDER BY id")]
+            return [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY id")]
 
     def close(self):
         with self.telegram.changed:
@@ -114,8 +132,8 @@ class Rig:
         for process in self.processes:
             process.kill()
             process.wait()
-        self.telegram.close()
-        self.model.close()
+        for server in (self.telegram, self.model, self.ollama):
+            server.close()
         shutil.rmtree(self.home)
 
 
