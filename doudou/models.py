@@ -24,11 +24,12 @@ class Model:
         self.thread = threading.local()
 
         def record(request):  # called for each attempt, in the thread that makes it; if it fails, nothing is sent
-            if self.thread.cancel.is_set():  # no retry after /stop, and no new record after /delete
-                raise InterruptedError
-            body = json.loads(request.content)
-            if "messages" in body:
-                store.sent(name, request.url.host, body)
+            with store.lock:
+                if self.thread.cancel.is_set():  # no retry after /stop, and no new record after /delete
+                    raise InterruptedError
+                body = json.loads(request.content)
+                if "messages" in body:
+                    store.sent(name, request.url.host, body)
 
         # No redirects, no tracing, and for a local model no proxy: each could take a conversation somewhere else.
         http = anthropic.DefaultHttpxClient(event_hooks={"request": [record]}, follow_redirects=False,

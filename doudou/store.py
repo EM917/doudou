@@ -3,6 +3,7 @@ Before an approved write there is one more, with what it replaces."""
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import closing
 
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS replaced (id INTEGER PRIMARY KEY, path TEXT NOT NULL,
 class Store:
     def __init__(self, folder):
         self.folder, self.path = folder, folder / "log.db"
+        self.lock = threading.Lock()  # to write from a thread that /stop does not wait for, and to erase
         folder.mkdir(exist_ok=True)
         for _ in range(30):  # Docker on a Mac can show the folder as owned by root for a second after each start
             if folder.stat().st_uid == os.getuid():
@@ -111,6 +113,7 @@ class Store:
         return folder
 
     def clear(self):
-        for file in self.folder.glob("log.db*"):  # the journal too, if a crash left one
-            file.unlink()
-        self._create()
+        with self.lock:
+            for file in self.folder.glob("log.db*"):  # the journal too, if a crash left one
+                file.unlink()
+            self._create()

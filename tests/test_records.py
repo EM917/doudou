@@ -203,6 +203,28 @@ def test_nothing_is_recorded_after_a_delete_by_a_request_that_was_stopped(make_r
     assert len(rig.model.requests) == 1 and not rig.rows("sent")
 
 
+def test_delete_also_erases_a_request_that_was_just_being_recorded(rig, monkeypatch):
+    """Each request holds the replies before it. The thread that writes it is one that /stop does not wait for."""
+    sent, writing, release = rig.daemon.store.sent, threading.Event(), threading.Event()
+
+    def slow(*args):
+        writing.set()
+        release.wait(30)
+        return sent(*args)
+    monkeypatch.setattr(rig.daemon.store, "sent", slow)
+    rig.telegram.message("CANARY-question")
+    assert writing.wait(15)
+    rig.telegram.message("/stop")
+    rig.idle()
+    rig.telegram.message("/delete")
+    rig.telegram.tap(rig.card()["approve"])
+    time.sleep(0.5)  # for the delete to begin
+    release.set()
+    rig.said("Erased.")
+    time.sleep(0.5)
+    assert not rig.rows("sent") and not files_with(rig, b"CANARY")
+
+
 def test_delete_waits_for_the_task_to_end(rig):
     rig.telegram.message("/delete")
     card = rig.card()
