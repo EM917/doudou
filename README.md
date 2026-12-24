@@ -6,7 +6,7 @@ You write to it in Telegram. It can read and change files in one folder, run com
 
 Go to: [what you see on the phone](#what-you-see-on-the-phone), [Quick start](#quick-start), [Limits](#limits).
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server. So web search, which needs Claude, has been tested against a stand-in and has not yet done a real search. `/undo`, reminders and planned requests are newer than the run in Docker: so far they have been tried in the tests alone, with a clock that the tests set.
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 runs in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). There I have used it from my phone for a web search, a file change that I denied, one that I approved, `/undo` and a reminder. I also planned a morning report, which has not come yet. With a local model (`qwen3.5:4b` in Ollama) it has been run with a stand-in for Telegram, not with the real one. It has not yet been run on a rented server.
 
 ## Why
 
