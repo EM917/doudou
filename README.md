@@ -223,6 +223,8 @@ Run like this, an approved command runs as you, with your network. It can read a
 
 They run the real daemon and a real runner between a fake Telegram and fake model servers on localhost. `tests/check_containers.sh` checks the container setup and needs Docker.
 
+The Python packages and the Python image are pinned to exact versions, with hashes. So updates, security fixes too, come only when someone updates the lists and runs the tests. To do that, run the command at the top of `requirements.txt` with `--upgrade` added (it needs [uv](https://docs.astral.sh/uv/)), and copy the digest that `docker buildx imagetools inspect python:3.13-slim --format '{{.Manifest.Digest}}'` prints into the `Dockerfile`.
+
 ## Limits
 
 - One owner, one task at a time, text messages. No web search, voice or schedules.
