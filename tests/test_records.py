@@ -1,6 +1,7 @@
 """What is kept on this computer: /sent matches what the model servers got, /export reads back, /delete leaves nothing."""
 import json
 import os
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from conftest import wait_until
-from fakes import STRANGER, stream, text, thinking, timeless, tool
+from fakes import STRANGER, FakeModel, stream, text, thinking, timeless, tool
 from test_model_errors import cut_connection
 
 from doudou import config, models
@@ -416,6 +417,24 @@ def test_delete_also_erases_a_request_that_was_just_being_recorded(rig, monkeypa
     rig.said("Erased.")
     time.sleep(0.5)
     assert not rig.rows("sent") and not files_with(rig, b"CANARY")
+    assert not rig.model.requests  # else it would have left without a record, after the phone said "Erased"
+
+
+def test_a_request_that_still_connects_does_not_leave_after_a_stop(tmp_path, monkeypatch):
+    server, cancel, connect = FakeModel(), threading.Event(), socket.create_connection
+    monkeypatch.setattr(models, "CLAUDE_API", server.url)
+    here = config.Config(tmp_path, 7, ["claude-test"], 5, "t", "k")
+    model, before = models.Model("claude-test", here, Store(here.data), None), threading.enumerate()
+
+    def stopped_meanwhile(*args, **options):
+        cancel.set()
+        return connect(*args, **options)
+    monkeypatch.setattr(socket, "create_connection", stopped_meanwhile)
+    assert model.ask(cancel, messages=[{"role": "user", "content": "private"}]) is None
+    for thread in set(threading.enumerate()) - set(before):  # the one that sends goes on without the task
+        thread.join(15)
+    server.close()
+    assert cancel.is_set() and not server.requests
 
 
 def test_delete_waits_for_the_task_to_end(rig):

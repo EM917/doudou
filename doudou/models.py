@@ -31,6 +31,11 @@ class Model:
                 body = json.loads(request.content)
                 if "messages" in body:
                     self.thread.number = store.sent(name, request.url.host, body)
+            request.extensions["trace"] = leaving
+
+        def leaving(step, _):  # look again before the first byte: the record and the connection can take seconds
+            if step.endswith("send_request_headers.started") and self.thread.cancel.is_set():
+                raise InterruptedError
 
         # No redirects, no tracing, and for a local model no proxy: each could take a conversation somewhere else.
         http = anthropic.DefaultHttpxClient(event_hooks={"request": [record]}, follow_redirects=False,
