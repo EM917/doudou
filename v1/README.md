@@ -138,13 +138,13 @@ Matt Abate reported the first three after reading the code; the fourth was repor
 
 ## Roadmap
 
-What I planned for v2 at the time. What v2 became is in the [main README](../README.md).
+What I planned for the next version at the time. What it became is in the [main README](../README.md).
 
 - **Drop the CLI for the Anthropic Python SDK** — replaces tmux + simulated keystrokes with a proper daemon (systemd or Docker). Also eliminates the fixed `sleep` in `restart_claude.sh` before the launch command is typed, which shell-init time can exceed under CPU pressure.
 - **Separate state layers** — short-term conversation / long-term structured data (SQLite) / retrieval memory (vector DB + RAG), instead of concatenating everything into one Markdown file.
 - **Sandbox `web_search`** — allowlist trusted sources to shrink the prompt-injection surface.
 - **Tighten the permission model beyond `CLAUDE.md`** — `--dangerously-skip-permissions` lets Claude do anything `doudu` can, including rewriting the user-level files Claude Code loads as instructions (see [Security](#security)). Once long-term state moves to SQLite + a vector store, those files need the same root-owned treatment (or structured read-only paths) that the system prompt has. A root-owned `/etc/claude-code/managed-settings.json` can turn off auto memory (`autoMemoryEnabled`) and non-managed hooks (`allowManagedHooksOnly`), but that only holds if Claude is launched by a root-controlled unit rather than from `doudu`'s shell. The trust boundary should shrink as persistent data grows, not the other way around.
-- **Liveness vs. readiness health checks** — `pgrep` proves the process is alive, not that it's still responding. In v2, each successful Telegram reply would `touch` a heartbeat file, and healthcheck would trip on stale timestamps rather than missing PIDs.
+- **Liveness vs. readiness health checks** — `pgrep` proves the process is alive, not that it's still responding. In the next version, each successful Telegram reply would `touch` a heartbeat file, and healthcheck would trip on stale timestamps rather than missing PIDs.
 
 While it ran, I held off on the rewrite: the ugliness was survivable, and every refactor is a new bug opportunity.
 

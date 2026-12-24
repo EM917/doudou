@@ -6,7 +6,7 @@ You write to it in Telegram. It can read and change files in one folder, run com
 
 Go to: [what you see on the phone](#what-you-see-on-the-phone), [Quick start](#quick-start), [Limits](#limits).
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 runs in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). There I have used it from my phone for a web search, a file change that I denied, one that I approved, `/undo` and a reminder. I also planned a morning report, which has not come yet. With a local model (`qwen3.5:4b` in Ollama) it has been run with a stand-in for Telegram, not with the real one. It has not yet been run on a rented server.
+**Status:** Doudou is in development. The old version ran on a small VPS and has been shut down. This one runs in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). There I have used it from my phone for a web search, a file change that I denied, one that I approved, `/undo` and a reminder. I also planned a morning report, which has not come yet. With a local model (`qwen3.5:4b` in Ollama) it has been run with a stand-in for Telegram, not with the real one. It has not yet been run on a rented server.
 
 ## Why
 
@@ -23,7 +23,7 @@ Doudou runs on a machine you control. It has fewer features than the big product
 
 Every AI app I tried also forgot me. So Doudou is told to read `ABOUT.md`, a file you write about yourself and put in the workspace folder, when a conversation starts.
 
-v1 ran with `--dangerously-skip-permissions`, so it never asked. Its `CLAUDE.md` rules were a reminder, not a boundary. It could read its own bot token. v2 asks, and runs approved commands and file changes in a separate process that is not given the keys.
+The old version ran with `--dangerously-skip-permissions`, so it never asked. Its `CLAUDE.md` rules were a reminder, not a boundary. It could read its own bot token. This one asks, and runs approved commands and file changes in a separate process that is not given the keys.
 
 ## What you see on the phone
 
@@ -148,7 +148,7 @@ With an `ollama/...` model, the middle column is empty: requests go to Ollama on
 
 You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need [Docker with Compose](https://docs.docker.com/engine/install/) (Docker 28 or newer), or Python 3.11 or newer to run without it.
 
-1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with v1, send `/revoke` instead and take the new token. Do not reuse the old one: the v1 agent could read it.
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with the old version, send `/revoke` instead and take the new token. Do not reuse the old token: the old agent could read it.
 2. Get the code and make your settings:
 
    ```bash
@@ -283,8 +283,8 @@ Asking for approval on a phone is not new. These do more than Doudou, and may su
 
 Doudou has fewer features than any of them, and its log is not hash-chained or signed. What it offers instead is size: one person can read all of it, and each promise above names its tests.
 
-## v1
+## The old version
 
-The scripts for v1 are in [`v1/`](v1/), with the issues found in them. The fixes came after the shutdown and never ran on a server.
+Its scripts are in [`v1/`](v1/), with the issues found in them. The fixes came after the shutdown and never ran on a server.
 
 MIT License. See [LICENSE](LICENSE).
