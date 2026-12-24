@@ -26,15 +26,16 @@ REPO = Path(__file__).parent.parent
 RUNNER = REPO / "doudou" / "runner.py"
 os.environ["NO_PROXY"] = "127.0.0.1"
 models.RETRIES, phone.PAUSES = 0, ()
-for secret in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"):
-    os.environ.pop(secret, None)
+for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"):
+    os.environ.pop(name, None)
 
-# The daemon as its own process, so that a test can kill it.
+# The daemon as its own process, so that a test can kill it. The two addresses can be changed in the code alone.
 SPAWN = """
 import sys
-from doudou import config
+from doudou import config, models
 from doudou.daemon import Daemon
 from doudou.phone import Phone
+models.CLAUDE_API = sys.argv[3]
 c = config.load(sys.argv[1])
 Daemon(c, Phone(c.telegram_token, c.allowed_user_id, sys.argv[2])).run()
 """
@@ -73,7 +74,7 @@ class Rig:
 
     def start_daemon(self):
         c = config.load(self.config_file)
-        with mock.patch.dict(os.environ, ANTHROPIC_BASE_URL=self.model.url):
+        with mock.patch.object(models, "CLAUDE_API", self.model.url):
             self.daemon = Daemon(c, Phone(c.telegram_token, c.allowed_user_id, self.telegram.url))
         start = len(self.telegram.sent)
         self.poll_in_background(self.daemon.run)
@@ -90,8 +91,8 @@ class Rig:
 
     def spawn_daemon(self, before=""):
         """Start the daemon as a process. `before` is code that runs in it ahead of the daemon."""
-        return self.start([sys.executable, "-c", before + SPAWN, str(self.config_file), self.telegram.url],
-                          ANTHROPIC_BASE_URL=self.model.url)
+        return self.start([sys.executable, "-c", before + SPAWN, str(self.config_file), self.telegram.url,
+                           self.model.url])
 
     def restart(self):
         """Stop the daemon and start it again on the same folder. Return where the new one's messages start."""

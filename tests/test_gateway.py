@@ -200,11 +200,11 @@ def test_it_outlives_many_clients_and_leaks_nothing(start):
 def test_telegram_and_the_claude_client_go_through_it(start, monkeypatch):
     gateway = start()
     monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{gateway.port}")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://claude.invalid")
+    monkeypatch.setenv("no_proxy", "")  # or the request below could go to the real Claude API
     monkeypatch.setattr(urllib.request, "_opener", None)  # it keeps the proxies of the first call
     with pytest.raises(TelegramError):
         Phone("token", 1, "https://telegram.invalid").call("getMe", {})
     model = Model("claude-test", types.SimpleNamespace(api_key="key"), types.SimpleNamespace(sent=lambda *args: None))
     with pytest.raises(anthropic.APIConnectionError):
         model.ask(threading.Event(), messages=[{"role": "user", "content": "hi"}])
-    assert gateway.output() == "gateway: refused 'telegram.invalid:443'\ngateway: refused 'claude.invalid:443'\n"
+    assert gateway.output() == "gateway: refused 'telegram.invalid:443'\ngateway: refused 'api.anthropic.com:443'\n"

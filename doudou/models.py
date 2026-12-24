@@ -7,6 +7,9 @@ import anthropic
 
 from doudou.config import OLLAMA
 
+# Where every cloud model gets its requests. It is written here and given to the client each time, because the SDK would
+# else take it from ANTHROPIC_BASE_URL, and a line in some shell profile could send a conversation somewhere else.
+CLAUDE_API = "https://api.anthropic.com"
 MAX_TOKENS = 64_000
 RETRIES = 2
 
@@ -30,8 +33,9 @@ class Model:
         # No redirects, no tracing, and for a local model no proxy: each could take a conversation somewhere else.
         http = anthropic.DefaultHttpxClient(event_hooks={"request": [record]}, follow_redirects=False,
                                             trust_env=not self.local)
-        server = {"api_key": "ollama", "base_url": config.ollama_url} if self.local else {"api_key": config.api_key}
-        self.client = anthropic.Anthropic(http_client=http, max_retries=RETRIES, open_telemetry=False, **server)
+        key, address = ("ollama", config.ollama_url) if self.local else (config.api_key, CLAUDE_API)
+        self.client = anthropic.Anthropic(api_key=key, base_url=address, http_client=http, max_retries=RETRIES,
+                                          open_telemetry=False)
         self.host = self.client.base_url.host
 
     def ask(self, cancel, **request):

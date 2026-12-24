@@ -9,7 +9,7 @@ import pytest
 from conftest import wait_until
 from fakes import OWNER, STRANGER, text, thinking, timeless, tool
 
-from doudou import daemon
+from doudou import daemon, models
 from doudou.agent import encode
 from doudou.phone import Phone, TelegramError
 from doudou.tools import call_runner
@@ -246,7 +246,7 @@ def test_the_real_entry_point(make_rig, monkeypatch):
     """main() with the two addresses pointed at the fakes; the log it creates is for this user alone."""
     rig = make_rig()
     monkeypatch.setattr(daemon, "Phone", functools.partial(Phone, api=rig.telegram.url))
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", rig.model.url)
+    monkeypatch.setattr(models, "CLAUDE_API", rig.model.url)
     monkeypatch.setattr(sys, "argv", ["daemon", str(rig.config_file)])
     (rig.home / "data").mkdir(mode=0o755)
     before = os.umask(0o022)

@@ -13,6 +13,8 @@ from fakes import FakeModel, text, timeless, tool
 
 from doudou import choices, config
 from doudou.config import LEVELS
+from doudou.models import Model
+from doudou.store import Store
 
 BOTH = {"models": ("claude-test", "ollama/qwen:4b")}
 LOCAL = {"models": ("ollama/qwen:4b",), "settings": "local_only = true"}
@@ -176,14 +178,24 @@ def test_a_cloud_model_under_a_local_name_gets_nothing(make_rig, details):
     assert not rig.ollama.requests and not rig.rows("sent")
 
 
+def test_the_environment_cannot_send_a_conversation_with_a_cloud_model_elsewhere(make_rig, monkeypatch):
+    rig, elsewhere = make_rig(), FakeModel()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", elsewhere.url)
+    real = Model("claude-test", config.load(rig.config_file), None)
+    assert str(real.client.base_url).rstrip("/") == "https://api.anthropic.com" and real.host == "api.anthropic.com"
+    rig.start_daemon()  # the rig changes that address in the code, and nothing else can
+    rig.telegram.message("private")
+    rig.said("ok")
+    elsewhere.close()
+    assert len(rig.model.requests) == 1 and not elsewhere.requests
+
+
 def test_a_local_conversation_does_not_go_through_a_proxy(make_rig, monkeypatch):
     rig, proxy = make_rig(**LOCAL), FakeModel()
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
         monkeypatch.setenv(name, proxy.url)
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setenv("no_proxy", "")
-    from doudou.models import Model
-    from doudou.store import Store
     c = config.load(rig.config_file)
     assert Model("ollama/qwen:4b", c, Store(c.data)).ask(threading.Event(), messages=[
         {"role": "user", "content": "private"}])
