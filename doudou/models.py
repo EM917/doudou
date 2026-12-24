@@ -60,7 +60,7 @@ class Model:
 
         threading.Thread(target=work, daemon=True).start()
         while not cancel.is_set():
-            if futures.wait([reply], timeout=0.1).done:
+            if futures.wait([reply], timeout=0.1).done and not cancel.is_set():  # else its error may be just the /stop
                 return self.arrived(*reply.result())
         return None
 
