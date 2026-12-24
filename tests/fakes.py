@@ -1,5 +1,6 @@
 """Stand-ins for the two outside services, Telegram and the model API, as real HTTP servers on localhost."""
 import email
+import itertools
 import json
 import re
 import threading
@@ -49,6 +50,7 @@ def cleaned(text):
 class FakeTelegram(Server):
     def __init__(self):
         self.updates, self.sent, self.failing, self.closed = [], [], {}, False
+        self.numbers = itertools.count(1)  # of messages; both sides together, as in a real chat with a bot
         self.hold = None  # how many seconds the latest request for updates was ready to wait
         self.confirmed = 0  # a request for update 5 confirms those before it, and they are not sent again
         super().__init__()
@@ -77,9 +79,10 @@ class FakeTelegram(Server):
                 return handler.reply(code, json.dumps({"ok": False, "description": "test", **extra}).encode())
             if "text" in params:
                 params["text"] = cleaned(params["text"])
-            self.sent.append({"method": method, "document": document, **params})
+            number = next(self.numbers)
+            self.sent.append({"method": method, "document": document, "number": number, **params})
             self.changed.notify_all()
-            handler.reply(200, json.dumps({"ok": True, "result": {"message_id": len(self.sent)}}).encode())
+            handler.reply(200, json.dumps({"ok": True, "result": {"message_id": number}}).encode())
 
     def push(self, **update):
         with self.changed:
@@ -87,8 +90,8 @@ class FakeTelegram(Server):
             self.changed.notify_all()
 
     def message(self, text, sender=OWNER, chat=None, **more):
-        self.push(message={"message_id": 1, "from": {"id": sender}, "chat": {"id": chat or sender}, "text": text,
-                           **more})
+        self.push(message={"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": chat or sender},
+                           "text": text, **more})
 
     def tap(self, data, sender=OWNER):
         self.push(callback_query={"id": "tap", "from": {"id": sender}, "data": data})

@@ -31,6 +31,8 @@ HELP = """New conversation. Send me a message to start.
 File changes and commands wait for your Approve, and so do a web search that seems to hold a web address and a request \
 for a set time. /tools shows if reads, other searches and reminders do too. Every tool call is logged.
 
+If you write a message while a card waits, that denies the call, and the model gets your message.
+
 You can say: remind me tomorrow at three to call the bank.
 
 /undo puts back the latest old version that is kept, /undo 12 what call 12 replaced
@@ -155,7 +157,7 @@ class Daemon:
             if "forward_origin" in message:
                 self.phone.tell("Not read: a forwarded message is not your own words. You can paste its text.")
             else:
-                self.command(message.get("text", ""), message.get("date", 0))
+                self.command(message.get("text", ""), message.get("date", 0), message["message_id"])
 
     def busy(self):
         return self.task is not None and self.task.is_alive()
@@ -163,7 +165,7 @@ class Daemon:
     def where(self):
         return f"Model: {self.agent.model.name}\nRequests go to: {self.agent.model.host}"
 
-    def command(self, text, sent):
+    def command(self, text, sent, number):
         name, _, rest = re.sub(r"\A/undo_", "/undo ", text.strip()).partition(" ")  # a tap on /undo_12 sends that
         rest = rest.strip()
         if name == "/stop":
@@ -188,8 +190,15 @@ class Daemon:
             folder = self.store.export(f"{self.plans.now():%Y-%m-%d-%H%M%S}")
             self.phone.tell(f"Written on the computer, and not sent here:\n{outside(str(folder))}")
         elif self.busy():
-            state = ("A card is waiting for your Approve or Deny" if self.gate.pending else "A task is still running")
-            self.phone.tell(f"{state}, so this was not read. Send it again later, or cancel the task with /stop.")
+            words = name and not name.startswith("/")
+            taken = self.gate.answer(self.plans.late(sent) + text, number) if words else None
+            if taken is False:
+                self.phone.tell("You wrote this before the card that is waiting now, so it was not read. If you send "
+                                "it again, that denies the call, and the model gets your message.")
+            elif not taken:
+                state = ("A card is waiting for your Approve or Deny" if self.gate.pending
+                         else "A task is still running")
+                self.phone.tell(f"{state}, so this was not read. Send it again later, or cancel the task with /stop.")
         elif name == "/model":
             self.switch_model(rest)
         elif name == "/delete":
@@ -208,8 +217,7 @@ class Daemon:
             self.phone.tell("I can read text messages and these commands: "
                             "/start /undo /log /sent /plans /model /tools /stop /export /delete")
         else:
-            self.agent.news += self.plans.late(sent)
-            self.begin(self.agent.run, text)
+            self.begin(self.agent.run, self.plans.late(sent) + text)
 
     def begin(self, job, what):
         self.cancel = threading.Event()
@@ -350,13 +358,18 @@ ON_TOP = re.compile(r"\A\[\w+, \d{4}-\d\d-\d\d \d\d:\d\d, [^]\n]+\]\n(\[From Dou
 
 
 def gist(new):
-    """What a request added: the owner's words or a question to look up, or the last of some tool results."""
+    """What a request added: the owner's words or a question to look up, or the last of some tool results. If the owner
+    answered a card in words, those come behind the results."""
     if not new:
         return "(sent again)"
     if new[-1]["role"] == "assistant":  # a paused search, sent back to be finished
         return "(the search goes on)"
     last = new[-1]["content"]
-    return ON_TOP.sub("", last) if isinstance(last, str) else last[-1]["content"]
+    if isinstance(last, list):
+        if last[-1]["type"] == "tool_result":
+            return last[-1]["content"]
+        last = last[-1]["text"]
+    return ON_TOP.sub("", last)
 
 
 def outcome(row):

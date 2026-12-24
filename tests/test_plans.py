@@ -364,6 +364,26 @@ What is open?"""}]
     assert [entry["at"] for entry in on_file(rig)["plans"] if entry["number"] == 1] == ["2026-12-25 08:00"]
 
 
+def test_a_card_of_a_planned_request_can_be_answered_in_words(rig, clock):
+    """Like any other card. If the words waited for the computer to wake up, the model hears when they were written."""
+    put(rig, "tidy up", kind="request")
+    start = len(rig.telegram.sent)
+    clock.set("2026-12-24 15:00")
+    rig.model.will(tool("run_command", command="touch canary"))
+    card = rig.card(after=start)
+    wait_until(lambda: rig.daemon.gate.pending.card == card["number"])
+    clock.set("2026-12-24 15:10")
+    rig.telegram.message("tomorrow", date=int(clock.now) - 540)
+    rig.said("#2 denied, and your message went to the model.")
+    rig.said("claude-test:\nok", start)
+    assert rig.model.requests[-1]["messages"][-1]["content"][1]["text"] == (
+        "[Thursday, 2026-12-24 15:10, America/Los_Angeles]\n"
+        "[From Doudou: the owner wrote this on Thursday, 2026-12-24 at 15:01, and it arrived only now.]\n\ntomorrow")
+    rig.telegram.message("/sent")
+    assert "3 messages\n  tomorrow" in rig.said("Last requests to a model.")["text"]
+    assert not (rig.workspace / "canary").exists()
+
+
 def test_no_answer_to_a_request_that_ran_alone_means_no(make_rig, clock):
     rig = make_rig(settings=SETTINGS, timeout=1)
     rig.start_daemon()

@@ -10,7 +10,7 @@ from doudou.phone import marked, visible
 from doudou.search import holds_address, search
 from doudou.tools import NO_RUNNER, call_runner, problem_with, tools_for
 
-MAX_MODEL_CALLS = 50  # per message from the owner; reads and searches may not ask, so something has to end a loop
+MAX_MODEL_CALLS = 50  # per task; reads and searches may not ask, so something has to end a loop
 MAX_UNASKED = 10  # searches per message from the owner; they cost money, so each one after that asks
 DIFF_LINES = 4_000  # comparing more can take minutes
 
@@ -21,7 +21,8 @@ write_file and run_command wait until the owner has seen the exact arguments and
 web_search when the question holds a web address and plan when it sets a request. The owner may have set read_file, \
 every web_search and every plan to wait too, and can turn any tool off. Make each call easy to judge on a small \
 screen: one purpose per command, and no unrelated steps chained together. If a call is denied, do not try it again \
-in another form. Say what you wanted to do and ask.
+in another form. Say what you wanted to do and ask. If the owner denied it with a message, that message comes after \
+the results. Do what it says.
 
 write_file replaces the whole file. Before you change a file that exists, read it, and keep all that the owner \
 did not ask to change. Change text files with write_file and not with a command, because the owner can undo that.
@@ -83,7 +84,7 @@ class Agent:
         if not self.messages:  # fixed for the whole conversation, for the same reason; handle checks each call
             self.tools = [tool for tool in self.known if self.choices.level(tool["name"]) != "off"]
         self.messages.append({"role": "user", "content": f"[{self.plans.stamp()}]\n{self.news}{text}"})
-        self.news, self.unasked, self.told = "", 0, False
+        self.news, self.words, self.unasked, self.told = "", "", 0, False
         for _ in range(MAX_MODEL_CALLS):
             response = self.ask_model(cancel)
             if response is None:
@@ -95,6 +96,9 @@ class Agent:
             if text := words(response):
                 self.say(text)
             results = [self.run_tool(block, cancel) for block in calls]
+            if self.words:  # behind the results and never in one, because what a result holds is data
+                results.append({"type": "text", "text": f"[{self.plans.stamp()}]\n{self.words}"})
+                self.words, self.unasked = "", 0
             self.messages += [{"role": "assistant", "content": response.content},
                               {"role": "user", "content": results}]
             if cancel.is_set():
@@ -150,7 +154,7 @@ class Agent:
 
     def undo(self, old, cancel):
         """Put an old version back. This is a write like any other, but the owner asked for it and not the model."""
-        self.told = False
+        self.words, self.told = "", False
         args = {"path": old["path"], "content": old["content"]}
         call = self.store.record(f"/undo {old['id']}", "", "write_file", args)
         ok, text = self.handle(call, "write_file", args, cancel, undo=True)
@@ -172,6 +176,9 @@ class Agent:
         elif cancel.is_set():
             self.store.decide(call, "denied: stopped by the owner")
             text = "Stopped by the owner. Nothing ran."
+        elif self.words:  # they denied a call before this one, and the model has to see them before it goes on
+            self.store.decide(call, "denied: the owner's message came first")
+            text = "The owner's message came first. Nothing ran."
         elif self.choices.level(name) == "off":
             self.store.decide(call, "denied: the tool is off")
             text = "The owner turned this tool off. Nothing ran."
@@ -215,6 +222,8 @@ class Agent:
             self.gate.settle("denied: the card could not be sent")
             self.store.decide(call, "denied: the card could not be sent", approval.digest)
             raise
+        if not undo:  # behind an /undo there is no model that could read an answer
+            approval.card = message
         if cancel.is_set():  # /stop came in before the gate was open
             self.gate.settle("denied: stopped by the owner")
         if self.choices.level(name) == "off":  # so did /tools
@@ -223,7 +232,9 @@ class Agent:
         self.store.decide(call, decision, approval.digest)
         self.phone.remove_buttons(message)
         if not approval.redeem(payload):
-            self.phone.tell(f"#{call} {decision}. Nothing ran.")
+            self.words = approval.words
+            self.phone.tell(f"#{call} denied, and your message went to the model. Only the Approve button approves."
+                            if self.words else f"#{call} {decision}. Nothing ran.")
             return False, f"This call was {decision}. Nothing ran."
         if name == "write_file":
             self.store.keep(call, request["expect"], old)  # if this fails, nothing is written

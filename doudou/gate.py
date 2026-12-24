@@ -14,6 +14,8 @@ class Approval:
         self.expires = time.time() + seconds  # wall clock: it keeps counting while a laptop sleeps
         self.decision = None
         self.settled = threading.Event()
+        self.card = None  # the number of the message with the card, if the owner can answer it in words
+        self.words = ""  # that answer
 
     def button(self, verb):
         return f"{verb}:{self.nonce}:{self.digest[:32]}"  # Telegram allows 64 bytes
@@ -56,6 +58,19 @@ class Gate:
                 return None
             self.settle("approved" if button == approval.button("a") else "denied by the owner")
             return approval.decision
+
+    def answer(self, words, message):
+        """The owner wrote instead of tapping. That denies the call and can never approve it. Return True if the words
+        were taken, False if they are older than the card, and None if no card waits that takes any."""
+        with self.lock:
+            approval = self.pending
+            if approval is None or approval.card is None:
+                return None
+            if message < approval.card:  # Telegram counts the messages of both sides together, in their order
+                return False
+            approval.words = words
+            self.settle("denied by the owner with a message")
+            return True
 
     def wait(self, approval):
         if not approval.settled.wait(self.seconds):
