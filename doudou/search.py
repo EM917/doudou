@@ -68,7 +68,7 @@ def search(model, question, today, cancel, approved):
                 break
             messages = [*messages, {"role": "assistant", "content": reply.content}]
         if reply.stop_reason != "end_turn":
-            return failed(f"The search ended early: {reply.stop_reason}. There is no answer.", blocks)
+            return failed(f"The search ended early: {reply.stop_reason or 'it broke off'}. There is no answer.", blocks)
         text = answer(blocks)
         if not text:
             return failed("The search ended without an answer.", blocks)

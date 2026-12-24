@@ -264,7 +264,7 @@ The Python packages and the Python image are pinned to exact versions, with hash
 
 - One owner, one task at a time, text messages. No voice.
 - The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request.
-- A reply that was cut off, by `/stop`, an error or a restart, is not in your records. The phone does not show it either, or says that it broke off. If a finished reply cannot be written down, you still get it on the phone, with a note.
+- A reply that was cut off, by `/stop`, an error or a restart, is not in your records. The phone does not show it either, or says that it broke off. If a finished reply cannot be written down, you still get it on the phone, with a note. One with a broken tool call you get neither way, and the phone says so.
 - If `/undo` brings back a file that was deleted, your user alone can read it. The old permissions are not kept.
 - Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files, from a plain search or from setting a reminder, unless you set `read_file`, `web_search` and `plan` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.

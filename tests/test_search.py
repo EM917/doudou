@@ -299,7 +299,7 @@ HALF, LOOKED = text("Half an answer."), lookup("web_search", [RESULT], query="ra
 @pytest.mark.parametrize("reply, said", [
     (((HALF,), "refusal"), "ended early: refusal."),
     (((*LOOKED, HALF), "max_tokens"), "ended early: max_tokens."),
-    (((HALF,), None), "ended early: None."),
+    (((HALF,), None), "ended early: it broke off."),
     (((HALF, tool("read_file", path="a")), "tool_use"), "ended early: tool_use."),
     (((), "end_turn"), "ended without an answer."),
     (((HALF, *LOOKED), "end_turn"), "ended without an answer."),

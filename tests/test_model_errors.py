@@ -1,13 +1,14 @@
 """Bad news from the model never ends the daemon and never gets around the gate."""
 import html
 import json
+import threading
 
 import pytest
 from conftest import wait_until
 from fakes import stream, text, tool
 
 from doudou import agent
-from doudou.tools import NO_RUNNER
+from doudou.tools import NO_RUNNER, call_runner
 
 CANARY = tool("run_command", command="touch canary")
 
@@ -85,7 +86,7 @@ def test_an_answer_that_is_not_from_the_messages_api(rig):
     ("schema_enforcement_failed", "ended early: schema_enforcement_failed"),
     ("something_new", "ended early: something_new"),
     ("end_turn", "Let me"),
-    (None, "ended early: None"),
+    (None, "The reply broke off, so it is not in your records. No tool call from it ran."),
 ])
 def test_a_call_in_a_reply_that_ended_early_is_logged_and_not_run(rig, stop, said):
     rig.model.replies.append(((text("Let me"), CANARY), stop))
@@ -94,8 +95,7 @@ def test_a_call_in_a_reply_that_ended_early_is_logged_and_not_run(rig, stop, sai
     rig.idle()
     assert [row["decision"] for row in rig.rows()] == ["rejected"]
     assert [row["stop_reason"] for row in rig.rows("replies")] == ([stop] if stop else [])  # None: it broke off
-    notes = [item["text"] for item in rig.telegram.sent if "your records" in item.get("text", "")]
-    assert [note.endswith("It broke off, so it is not in your records.") for note in notes] == [True] * (not stop)
+    assert stop is None or "your records" not in str(rig.telegram.sent)
     nothing_ran_and_the_next_message_works(rig)
 
 
@@ -121,7 +121,8 @@ def test_malformed_calls_go_back_to_the_model_as_errors(rig, call):
 def test_a_call_that_is_not_json(rig, raw):
     rig.model.replies.append((({**CANARY, "raw": raw},), "tool_use"))
     rig.telegram.message("hello")
-    rig.said("not valid JSON")
+    rig.said("The model sent a reply that is not valid JSON. It is not in your records.")
+    assert not rig.rows("replies")
     nothing_ran_and_the_next_message_works(rig)
 
 
@@ -171,7 +172,7 @@ def test_the_runner_being_down_is_reported(rig):
 def test_doudou_itself_says_once_for_each_message_that_the_runner_is_down(rig):
     """The model gets it as a result, but what it makes of that is up to the model."""
     (rig.workspace / "a").write_text(NO_RUNNER["text"])  # a file cannot bring this about
-    heard = lambda: sum("runner is not running" in item.get("text", "") for item in rig.telegram.sent)
+    heard = lambda: sum("cannot reach its runner" in item.get("text", "") for item in rig.telegram.sent)
     rig.model.will(tool("read_file", path="a"))
     rig.telegram.message("hello")
     rig.said("ok")
@@ -186,4 +187,11 @@ def test_doudou_itself_says_once_for_each_message_that_the_runner_is_down(rig):
         rig.said(f"done {times}")
         rig.idle()
         assert [result["is_error"] for result in rig.model.results()] == [True, True] and heard() == times
-    rig.said("no file can be read or changed and no command can run. Start it on the computer, then send")
+    rig.said("no file can be read or changed and no command can run. Is it running on the computer?")
+
+
+def test_the_daemons_output_says_why_the_runner_is_out_of_reach(tmp_path, capsys):
+    """It can run and still be out of reach: the path of a socket has a limit of about 100 characters."""
+    path = tmp_path / ("long" * 30) / "runner.sock"
+    assert call_runner(path, b"{}", threading.Event()) is NO_RUNNER
+    assert f"cannot reach the runner at {path}: AF_UNIX path too long" in capsys.readouterr().err

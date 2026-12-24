@@ -2,6 +2,7 @@
 The settings say if it also asks before a read, a web search or a reminder."""
 import difflib
 import json
+import sqlite3
 
 import anthropic
 
@@ -119,29 +120,34 @@ class Agent:
             problem = (f"{self.model.host} returned an error: {error.message}\n"
                        "If the conversation is too long, send /start.")
         except anthropic.APIConnectionError as error:
-            problem = f"{self.model.host} could not be reached ({type(error.__cause__).__name__})."
-            if self.model.local:
-                problem += "\nIs Ollama running on Doudou's computer?"
+            cause = type(error.__cause__).__name__
+            if isinstance(error.__cause__, (sqlite3.Error, OSError)):  # one of the network is an httpx error by now
+                problem = f"A request could not be written to your records, so it was not sent ({cause})."
+            else:
+                problem = f"{self.model.host} could not be reached ({cause})."
+                if self.model.local:
+                    problem += "\nIs Ollama running on Doudou's computer?"
         except ValueError:
-            problem = "The model sent a reply that is not valid JSON."
+            problem = "The model sent a reply that is not valid JSON. It is not in your records."
         self.phone.tell(f"{problem}\nNo tool call from this reply ran.")
         return None
 
     def finish(self, response, calls):
         """The reply ended without a request to run tools. A call inside a cut reply is logged, never run."""
         text = words(response)
+        why = (f"The reply ended early: {response.stop_reason}." if response.stop_reason
+               else "The reply broke off, so it is not in your records.")
         if text and response.stop_reason != "refusal":
             self.say(text)  # ahead of the log: if that cannot be written, the owner still gets the answer
         for block in calls:
             call = self.store.record(self.model.name, self.model.host, block.name, block.input)
-            self.store.decide(call, "rejected", result=f"The reply ended early: {response.stop_reason}.")
+            self.store.decide(call, "rejected", result=why)
         if response.stop_reason == "refusal":
             self.phone.tell("The model declined this request. No tool call from this reply ran.\n"
                             "Rephrase it, or send /start for a new conversation.")
             return
         if response.stop_reason != "end_turn":
-            self.phone.tell(f"The reply ended early: {response.stop_reason}. No tool call from it ran."
-                            + ("" if response.stop_reason else " It broke off, so it is not in your records."))
+            self.phone.tell(f"{why} No tool call from it ran.")
         elif not text:
             self.phone.tell("(The model sent no text.)")
         if response.stop_reason == "end_turn" and response.content and not calls:
@@ -195,13 +201,14 @@ class Agent:
         return ok, text
 
     def to_runner(self, payload, cancel):
-        """Call the runner. If it is not there, the owner hears that from Doudou itself, once for each message: the
-        model gets it as a result, and may say something else."""
+        """Call the runner. If that fails, the owner hears it from Doudou itself, once for each message: the model gets
+        it as a result, and may say something else."""
         reply = call_runner(self.socket, payload, cancel)
         if reply is NO_RUNNER and not self.told:
             self.told = True
-            self.phone.tell("Doudou's runner is not running, so no file can be read or changed and no command can run. "
-                            "Start it on the computer, then send your message again.")
+            self.phone.tell("Doudou cannot reach its runner, so no file can be read or changed and no command can run. "
+                            "Is it running on the computer? If it is, the daemon's output there names the error. "
+                            "Then send your message again.")
         return reply
 
     def ask_owner(self, call, name, args, cancel, undo):

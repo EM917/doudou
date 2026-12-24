@@ -1,6 +1,7 @@
 """The five tools: what the model is told about them, the input check, and the call to the runner."""
 import json
 import socket
+import sys
 
 
 def _tool(name, description, **arguments):
@@ -58,7 +59,8 @@ def call_runner(path, payload, cancel):
     with socket.socket(socket.AF_UNIX) as runner:
         try:
             runner.connect(str(path))
-        except OSError:
+        except OSError as error:  # it can run and still be out of reach, because the path of a socket has a limit
+            print(f"daemon: cannot reach the runner at {path}: {error}", file=sys.stderr, flush=True)
             return NO_RUNNER
         try:
             runner.sendall(payload + b"\n")

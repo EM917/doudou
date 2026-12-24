@@ -76,13 +76,18 @@ def test_a_request_that_is_sent_again_is_recorded_again(make_rig, monkeypatch):
     rig.said("(sent again)")
 
 
-def test_what_cannot_be_recorded_is_not_sent(rig, monkeypatch):
-    def full_disk(*args):
-        raise OSError("disk full")
-    monkeypatch.setattr(rig.daemon.store, "sent", full_disk)
+@pytest.mark.parametrize("error", [OSError("disk full"), sqlite3.OperationalError("database is locked")])
+def test_what_cannot_be_recorded_is_not_sent(make_rig, monkeypatch, error):
+    """And the phone does not send the owner to look at Ollama."""
+    rig = make_rig(models=("ollama/qwen:4b",))
+    rig.start_daemon()
+
+    def fail(*args):
+        raise error
+    monkeypatch.setattr(rig.daemon.store, "sent", fail)
     rig.telegram.message("hello")
-    rig.said("could not be reached (OSError)")
-    assert not rig.model.requests
+    said = rig.said("A request could not be written to your records, so it was not sent")["text"]
+    assert type(error).__name__ in said and "Ollama" not in said and not rig.ollama.requests
 
 
 def test_a_request_after_a_restart_is_recorded_whole(rig):
