@@ -22,7 +22,7 @@ class Store:
         self._create()
 
     def _create(self):
-        self.last = []  # the messages of the latest request
+        self.last = None, []  # the system text and the messages of the latest request
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
 
@@ -56,12 +56,14 @@ class Store:
 
     def sent(self, model, host, body):
         """Each request repeats the conversation so far. If it starts with all messages of the row before,
-        store only the new ones, and in `earlier` how many were left out."""
-        messages = body["messages"]
-        earlier = len(self.last) if messages[:len(self.last)] == self.last else 0
+        store only the new ones, and in `earlier` how many were left out. A search has a system text of its own,
+        so it does not count as a repeat of a conversation that starts with the same words."""
+        system, messages = self.last
+        same = body.get("system") == system and body["messages"][:len(messages)] == messages
+        earlier = len(messages) if same else 0
         self._run("INSERT INTO sent (at, model, host, earlier, body) VALUES (?, ?, ?, ?, ?)",
-                  (time.time(), model, host, earlier, json.dumps({**body, "messages": messages[earlier:]})))
-        self.last = messages
+                  (time.time(), model, host, earlier, json.dumps({**body, "messages": body["messages"][earlier:]})))
+        self.last = body.get("system"), body["messages"]
 
     def request(self, number):
         """The whole body of one request, as it was sent, or None."""

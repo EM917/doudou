@@ -4,7 +4,7 @@ Run an agent on your own machine from your phone. No file is changed and no comm
 
 You stay in control of your agent and your data. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call and every request to a model is written down on that machine, where you can read it, export it or erase it.
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server.
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server. So web search, which needs Claude, has been tested against a stand-in and has not yet done a real search.
 
 ## Why
 
@@ -21,7 +21,7 @@ Doudou runs on a machine you control. It has fewer features than the big product
 
 Every AI app I tried also forgot me. So Doudou is told to read `ABOUT.md`, a file you write about yourself and put in the workspace folder, when a conversation starts.
 
-v1 ran with `--dangerously-skip-permissions`, so it never asked. Its `CLAUDE.md` rules were a reminder, not a boundary. It could read its own bot token. v2 asks, and runs approved calls in a separate process that is not given the keys.
+v1 ran with `--dangerously-skip-permissions`, so it never asked. Its `CLAUDE.md` rules were a reminder, not a boundary. It could read its own bot token. v2 asks, and runs approved commands and file changes in a separate process that is not given the keys.
 
 ## What you see on the phone
 
@@ -77,27 +77,27 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`.
 
-**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram.
+**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram. For a web search that ended early, the log gives the reason, not the half answer.
 
 ### Privacy
 
-**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model.
+**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model. Web search goes through Anthropic, so a conversation with a local model does not have it.
 
-**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. Tests: `tests/test_choices.py`.
+**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. After a web search, find its request with `/sent`: it holds the question you approved and the date, and nothing else from your files or your conversation. Tests: `tests/test_choices.py`, `tests/test_search.py`.
 
 **Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
 
 ### Transparency
 
-**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation to a model is recorded before it leaves, with the model's name and the address it went to.
+**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation or a web search to a model is recorded before it leaves, with the model's name and the address it went to.
 
-**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The tests compare the record with what the stand-in model server received, request by request. Tests: `tests/test_log.py`, `tests/test_records.py`.
+**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The tests compare the record with what the stand-in model server received, request by request. Tests: `tests/test_log.py`, `tests/test_records.py`, `tests/test_search.py`.
 
-**Limit.** You cannot see what a model provider does with a request after it arrives.
+**Limit.** You cannot see what a model provider does with a request after it arrives. For a web search, the log shows the search terms and the pages that Anthropic reports. If you stop a search or the connection breaks, that report can be missing.
 
 ### User control
 
-**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
+**Promise.** Writing a file, running a command and searching the web always wait for your tap. There is no setting that skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
 
 You also set each tool in `config.toml`:
 
@@ -106,12 +106,21 @@ You also set each tool in `config.toml`:
 | read a file | `log`, `ask`, `off` | `log`: runs without asking, and is logged |
 | write a file | `ask`, `off` | `ask` |
 | run a command | `ask`, `off` | `ask` |
+| search the web, with a Claude model | `ask`, `off` | `ask` |
 
 The phone can make a tool stricter, never looser. To loosen one you have to be logged in to the machine that Doudou runs on: edit `config.toml`, delete `data/phone.json` and restart.
 
-**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`.
+**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_search.py`.
 
 **Limit.** Reads do not ask by default, and what is read goes to the model you chose. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. Read the card before you tap.
+
+## Web search
+
+In a conversation with a Claude model, the agent can ask to look something up on the web, or to read a public page. It cannot search by itself: it writes a question, and you see that question on a card. After you tap Approve, Doudou sends a separate request to the same Claude model. It holds the question, today's date and a fixed instruction: no file, nothing of your conversation, and none of the tools above. Anthropic runs the search and reads the pages. The answer comes back with the search terms, the pages it read and the sources, and `/log` shows them.
+
+- One question can lead to at most five searches and five pages. Anthropic charges [$10 per 1000 searches](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool), plus the tokens.
+- A page can be wrong, or try to mislead the model. What it says is marked as text from the web, and every later card in that conversation reminds you that such text was read. A file change or a command still waits for your tap.
+- Text planted in a file or on a page can try to get the content of your files into the next question. So read the whole question before you approve it. What you approve leaves your machine. Such text can also try to put file content into a link in a reply. No card asks about that, so look at the address before you tap it.
 
 ## Who sees what
 
@@ -120,10 +129,14 @@ The phone can make a tool stricter, never looser. To loosen one you have to be l
 | Your messages and the replies | yes | yes | yes |
 | File contents | when a card, a reply, `/log` or `/sent` shows them | when the agent reads the file | yes |
 | Commands and file changes | yes, on the card | yes, the model wrote them | yes |
-| Command output | when a reply, `/log` or `/sent` shows it | yes | yes |
+| Command output | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
+| The question for a web search | yes, on the card | yes | yes |
+| The answer to a web search | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
 | The log and the record of requests | what `/log` and `/sent` show | no | yes |
 | Bot token | yes, it is their token | no | the daemon; without Docker, also an approved command |
 | API key | no | yes, it is their key | the daemon; without Docker, also an approved command |
+
+A web search reaches others too. The servers of the pages get requests from Anthropic, not from your machine. The search engine may see the search terms.
 
 On a rented server, the hosting company can also reach what the last column lists.
 
@@ -137,14 +150,14 @@ phone, Telegram
       v
 +-- your machine ---------------------------------------------+
 |  daemon: secrets, records, approvals                        | ---> the model you chose
-|      |  passes on reads, and the bytes you approved         |      (Claude, or Ollama here)
+|      |  passes on reads, approved changes and commands      |      (Claude, or Ollama here)
 |      v                                                      |
 |  runner: the workspace folder; no secrets, and no network   |
 |          when it runs in its container                      |
 +-------------------------------------------------------------+
 ```
 
-The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop) and `runner.py` (what touches your files).
+The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files) and `search.py` (what a web search sends).
 
 ## Where to run it
 
@@ -225,9 +238,9 @@ They run the real daemon and a real runner between a fake Telegram and fake mode
 
 ## Limits
 
-- One owner, one task at a time, text messages. No web search, voice or schedules.
+- One owner, one task at a time, text messages. No voice or schedules, and no web search with a local model.
 - The conversation is kept in memory. A restart begins a new one, and so does `/start`.
-- Text in a file or in command output can try to talk the model into something. The gate stops what follows from becoming a change or a command. It does not stop the model from reading more files, unless you set `read_file` to `ask`.
+- Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change, a command or a search that you did not approve. It does not stop the model from reading more files, unless you set `read_file` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
 - Small local models make mistakes. Asked to change one line, `qwen3.5:4b` sometimes wanted to replace the whole file with that line. It is now told to keep the rest, and did so in the tries since then. The card shows what a change would remove, so read it.
 - A command is stopped after two minutes.

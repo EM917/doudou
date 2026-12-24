@@ -1,4 +1,4 @@
-"""The three tools: what the model is told about them, the input check, and the call to the runner."""
+"""The four tools: what the model is told about them, the input check, and the call to the runner."""
 import json
 import socket
 
@@ -17,12 +17,21 @@ TOOLS = [
           "folders. The owner sees a diff and must approve it.", path=PATH, content="The complete new content."),
     _tool("run_command", "Run one shell command in the workspace with /bin/sh. There is no input and a time limit of "
           "two minutes. The owner sees the exact command and must approve it.", command="The shell command."),
+    _tool("web_search", "Look something up on the web, or read a public page whose address is in the question. What "
+          "does the search sees only this question: no file, and nothing of this conversation. The owner sees the "
+          "exact question and must approve it, so leave private details out.",
+          question="A question that stands on its own."),
 ]
 
 
-def problem_with(name, args):
+def tools_for(model):
+    """A search goes to Anthropic, so a conversation with a local model has none."""
+    return [tool for tool in TOOLS if not (model.local and tool["name"] == "web_search")]
+
+
+def problem_with(name, args, tools):
     """Why this call cannot be used, or None. The model's input is not trusted to match the schema."""
-    schema = next((tool["input_schema"] for tool in TOOLS if tool["name"] == name), None)
+    schema = next((tool["input_schema"] for tool in tools if tool["name"] == name), None)
     if schema is None:
         return f"There is no tool named {name}."
     if not isinstance(args, dict) or args.keys() != set(schema["required"]):

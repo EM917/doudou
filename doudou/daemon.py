@@ -1,7 +1,8 @@
 """The daemon: polls Telegram, answers commands, and runs one agent task at a time.
 
 It holds the bot token, the API key, the records and the approval gate. It never
-executes a tool itself; that is the runner's job.
+touches the workspace itself; that is the runner's job. A web search is one more
+request to the Claude API, so it goes out from here.
 
 Usage: python -m doudou.daemon [config.toml]
 """
@@ -23,7 +24,7 @@ from doudou.store import Store
 
 HELP = """New conversation. Send me a message to start.
 
-File changes and commands wait for your Approve. /tools shows whether reads do too. Every tool call is logged.
+File changes, commands and web searches wait for your Approve. /tools shows if reads do too. Every tool call is logged.
 
 /log shows the last tool calls, /log 12 shows one in full
 /sent shows the last requests to a model, /sent 12 shows one in full
@@ -167,7 +168,9 @@ class Daemon:
                 return self.phone.tell(f"Nothing changed. The phone can only make a tool stricter. {LOOSEN}")
             if level == "off":
                 self.gate.settle("denied: a tool was turned off")
-        lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})" for tool, levels in LEVELS.items()]
+        known = [tool["name"] for tool in self.agent.known]
+        lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})"
+                 + ("" if tool in known else ", but not with a local model") for tool, levels in LEVELS.items()]
         self.phone.tell("\n".join([*lines, "\n/tools read_file ask makes that tool stricter. To loosen one:", LOOSEN]))
 
     def delete(self):
@@ -204,10 +207,9 @@ class Daemon:
             lines = []
             for row in reversed(self.store.recent("sent")):
                 new = json.loads(row["body"])["messages"]
-                last = new[-1]["content"] if new else "(sent again)"  # the owner's words, or a list of tool results
                 lines.append(f"#{row['id']} {clock(row['at'])} to {row['model']} at {row['host']}: {len(new)} new of "
                              f"{row['earlier'] + len(new)} messages\n  "
-                             + brief(last if isinstance(last, str) else last[-1]["content"]))
+                             + brief(gist(new)))
             self.phone.tell("Last requests to a model. /sent and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("sent", int(number)):
@@ -226,6 +228,16 @@ def report(error):
 
 def clock(seconds):
     return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(seconds)) if seconds else "-"
+
+
+def gist(new):
+    """What a request added: the owner's words or a question to look up, or the last of some tool results."""
+    if not new:
+        return "(sent again)"
+    if new[-1]["role"] == "assistant":  # a paused search, sent back to be finished
+        return "(the search goes on)"
+    last = new[-1]["content"]
+    return last if isinstance(last, str) else last[-1]["content"]
 
 
 def outcome(row):

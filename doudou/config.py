@@ -9,6 +9,7 @@ LEVELS = {  # what each tool may be set to, from loose to strict
     "read_file": ("log", "ask", "off"),
     "write_file": ("ask", "off"),
     "run_command": ("ask", "off"),
+    "web_search": ("ask", "off"),
 }
 OLLAMA = "ollama/"  # a model with this prefix runs on this computer; any other goes to the Claude API
 MODEL = re.compile(rf"claude-[\w.-]+|{OLLAMA}[\w./:-]+")

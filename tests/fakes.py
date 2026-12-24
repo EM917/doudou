@@ -112,6 +112,17 @@ def tool(name, /, **args):
     return {"type": "tool_use", "name": name, "input": args}
 
 
+def lookup(name, result, /, **args):
+    """What a server tool leaves in a reply: the call and its result. Both have the same number."""
+    number, caller = f"srvtoolu_{time.monotonic_ns()}", {"type": "direct"}
+    return ({"type": "server_tool_use", "id": number, "name": name, "input": args, "caller": caller},
+            {"type": f"{name}_tool_result", "tool_use_id": number, "content": result, "caller": caller})
+
+
+def cited(content, *citations):
+    return {"type": "text", "text": content, "citations": list(citations)}
+
+
 class FakeModel(Server):
     """Plays a list of replies. A reply is (blocks, stop_reason), or a function that answers the request itself.
     Stands in for Ollama too: `details` is what its /api/show says about a model."""
@@ -156,17 +167,21 @@ def stream(blocks, stop):
         "id": "msg_test", "type": "message", "role": "assistant", "model": "test", "content": [],
         "stop_reason": None, "stop_sequence": None, "usage": usage}}]
     for index, block in enumerate(blocks):
+        more = [{"type": "citations_delta", "citation": citation} for citation in block.get("citations", ())]
         if block["type"] == "text":
             start, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": block["text"]}
         elif block["type"] == "thinking":
             start = {"type": "thinking", "thinking": "", "signature": ""}
             delta = {"type": "signature_delta", "signature": block["signature"]}
+        elif block["type"].endswith("_tool_result"):  # comes in one piece
+            start, delta = block, None
         else:
-            start = {"type": "tool_use", "id": f"toolu_{time.monotonic_ns()}_{index}", "name": block["name"], "input": {}}
+            start = {"id": f"toolu_{time.monotonic_ns()}_{index}", **block, "input": {}}
+            start.pop("raw", None)
             raw = block.get("raw", json.dumps(block["input"]))
             delta = {"type": "input_json_delta", "partial_json": raw}
         events += [{"type": "content_block_start", "index": index, "content_block": start},
-                   {"type": "content_block_delta", "index": index, "delta": delta},
+                   *({"type": "content_block_delta", "index": index, "delta": part} for part in [delta, *more] if part),
                    {"type": "content_block_stop", "index": index}]
     if stop:
         events += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": usage},

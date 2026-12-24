@@ -1,4 +1,4 @@
-"""The models the owner trusts. Every request that carries a conversation is recorded before it leaves."""
+"""The models the owner trusts. Every request that carries a conversation or a search is recorded before it leaves."""
 import json
 import threading
 from concurrent import futures
@@ -66,7 +66,8 @@ class Model:
                 if cancel.is_set():
                     return None
             reply = stream.get_final_message()
-        if not all(isinstance(block.input, dict) for block in reply.content if block.type == "tool_use"):
+        if not all(isinstance(block.input, dict) for block in reply.content
+                   if block.type in ("tool_use", "server_tool_use")):
             raise ValueError
         reply.to_json()  # fails on half a character, which could not be logged, shown or sent back
         return reply

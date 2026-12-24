@@ -22,3 +22,4 @@ approval_timeout_seconds = 300
 read_file = "log"    # "log": runs without asking, and is logged. "ask": waits for your Approve. "off"
 write_file = "ask"   # "ask" or "off"
 run_command = "ask"  # "ask" or "off"
+web_search = "ask"   # "ask" or "off". Needs a Claude model: the question you approve goes to Anthropic

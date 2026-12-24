@@ -6,7 +6,7 @@ import time
 
 
 class Approval:
-    """One question to the owner, tied to the exact bytes that would go to the runner."""
+    """One question to the owner, tied to the exact bytes of the call."""
 
     def __init__(self, payload, seconds):
         self.digest = hashlib.sha256(payload).hexdigest()
