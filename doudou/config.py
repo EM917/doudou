@@ -1,4 +1,4 @@
-"""Settings from config.toml, secrets from the environment or secrets.env. Any problem stops the start."""
+"""Settings from config.toml, secrets from secrets.env or else the environment. Any problem stops the start."""
 import json
 import os
 import re
@@ -130,7 +130,8 @@ def load(path):
         for line in read_own_file(secrets_file).splitlines():
             name, _, value = line.partition("=")
             secrets[name.strip()] = value.strip().strip("\"'").strip()  # no token or key has quotes in it
-    token, key = (os.environ.get(name) or secrets.get(name, "") for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"))
+    # The file comes first: a key in the shell can be there for other work, and belong to somebody else.
+    token, key = (secrets.get(name) or os.environ.get(name, "") for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"))
     needed = {"TELEGRAM_BOT_TOKEN": token} | ({"ANTHROPIC_API_KEY": key} if cloud else {})
     if wrong := [name for name, value in needed.items() if len(value.split()) != 1]:
         raise ConfigError(f"Set {' and '.join(wrong)} in the environment or in {secrets_file}, with nothing behind it.")

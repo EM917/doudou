@@ -41,6 +41,14 @@ def test_secrets_can_come_from_the_environment(setup, monkeypatch):
     assert (loaded.telegram_token, loaded.api_key) == ("from-env", "key-from-env")
 
 
+def test_a_key_in_the_shell_does_not_replace_the_one_in_the_file(setup, monkeypatch):
+    """It can be the key of an employer, whose account would then get the conversation."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "another-bot")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "another-account")
+    loaded = config.load(setup())
+    assert (loaded.telegram_token, loaded.api_key) == ("t", "k")
+
+
 @pytest.mark.parametrize("bad, said", [
     ({"mode": 0o604}, "chmod 600"),
     ({"mode": 0o640}, "chmod 600"),

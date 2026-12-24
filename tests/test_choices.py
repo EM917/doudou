@@ -190,6 +190,18 @@ def test_the_environment_cannot_send_a_conversation_with_a_cloud_model_elsewhere
     assert len(rig.model.requests) == 1 and not elsewhere.requests
 
 
+@pytest.mark.parametrize("name, key", [("claude-test", "test-key"), ("ollama/qwen:4b", "ollama")])
+def test_the_environment_changes_no_request_and_prints_no_conversation(make_rig, capfd, name, key):
+    """The SDK reads these, whatever the client is given: headers for each request, and a log with all of its text."""
+    rig = make_rig(models=(name,))
+    rig.spawn_daemon(ANTHROPIC_CUSTOM_HEADERS="Authorization: Bearer another-account\nX-Api-Key: another-account",
+                     ANTHROPIC_LOG="debug")
+    rig.telegram.message("CANARY")
+    rig.said(f"{name}:\nok")
+    headers, = rig.model.headers + rig.ollama.headers
+    assert key in headers and "another-account" not in headers and "CANARY" not in capfd.readouterr().err
+
+
 def test_a_local_conversation_does_not_go_through_a_proxy(make_rig, monkeypatch):
     rig, proxy = make_rig(**LOCAL), FakeModel()
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):

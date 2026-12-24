@@ -92,10 +92,10 @@ class Rig:
         self.polling = threading.Thread(target=poll, daemon=True)
         self.polling.start()
 
-    def spawn_daemon(self, before=""):
+    def spawn_daemon(self, before="", **env):
         """Start the daemon as a process. `before` is code that runs in it ahead of the daemon."""
         return self.start([sys.executable, "-c", before + SPAWN, str(self.config_file), self.telegram.url,
-                           self.model.url])
+                           self.model.url], **env)
 
     def restart(self):
         """Stop the daemon and start it again on the same folder. Return where the new one's messages start."""
