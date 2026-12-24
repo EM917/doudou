@@ -93,11 +93,11 @@ Each one has tests, and a way to check it by hand.
 
 ### Transparency
 
-**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation or a web search to a model is recorded before it leaves, with the model's name and the address it went to. The reply is recorded when all of it has arrived, with the number of its request, the reason why it ended and the token counts that the API reported.
+**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation or a web search to a model is recorded before it leaves, with the model's name and the address it went to. The reply is recorded when all of it has arrived, with the number of its request and what the API reported: the model that answered, the reason why it ended and the token counts.
 
 **Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The replies are in that file and in an `/export`; `/sent` shows the requests alone. The tests compare the record with what the stand-in model server received and sent: `tests/test_log.py`, `tests/test_records.py`, `tests/test_search.py`.
 
-**Limit.** You cannot see what a model provider does with a request after it arrives.
+**Limit.** You cannot see what a model provider does with a request after it arrives. If a reply ends in the middle of a tool call, the argument that was not finished is not in the record.
 
 ### User control
 

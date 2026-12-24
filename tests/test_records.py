@@ -130,6 +130,7 @@ def test_a_reply_is_kept_whole_with_the_number_of_its_request(rig):
     assert json.loads(first["content"]) == rig.model.requests[1]["messages"][1]["content"]  # as it goes back to the API
     assert json.loads(first["usage"]) == {"input_tokens": 12, "cache_read_input_tokens": 5000, "output_tokens": 345}
     assert (first["stop_reason"], last["stop_reason"]) == ("tool_use", "end_turn")
+    assert first["model"] == "test" and rig.rows("sent")[0]["model"] == "claude-test"  # who answered, and who was asked
     assert json.loads(last["content"]) == [text("早上好 CANARY-last")]
     rig.telegram.message("/start")
     rig.telegram.message("/export")
@@ -138,11 +139,39 @@ def test_a_reply_is_kept_whole_with_the_number_of_its_request(rig):
     assert "早上好 CANARY-last" in (folder / "replies.json").read_text(encoding="utf-8")
 
 
-def test_without_token_counts_from_the_api_the_record_has_none(tmp_path):
+def test_what_the_api_leaves_out_of_a_reply_is_empty_in_the_record(tmp_path):
     store = Store(tmp_path / "data")
     store.received(7, {"content": [], "stop_reason": "end_turn"})
     row, = store.recent("replies")
-    assert (row["id"], row["usage"], row["content"]) == (7, None, "[]")
+    assert (row["id"], row["model"], row["stop_details"], row["usage"], row["content"]) == (7, None, None, None, "[]")
+
+
+def ask(server, tmp_path, monkeypatch):
+    """One request to this stand-in for the Claude API, without a daemon. Return the record of its reply."""
+    monkeypatch.setattr(models, "CLAUDE_API", server.url)
+    here = config.Config(tmp_path, 7, ["claude-test"], 5, "t", "k")
+    store = Store(here.data)
+    models.Model("claude-test", here, store, None).ask(threading.Event(), messages=[{"role": "user", "content": "hi"}])
+    server.close()
+    row, = store.recent("replies")
+    return row
+
+
+def test_the_reason_for_a_refusal_is_recorded(tmp_path, monkeypatch):
+    server, why = FakeModel(), {"type": "refusal", "category": "cyber", "explanation": "为什么"}
+    body = stream((), "refusal").replace(b'"stop_reason": "refusal"',
+                                         b'"stop_reason": "refusal", "stop_details": ' + json.dumps(why).encode())
+    server.replies.append(lambda handler: handler.reply(200, body, "text/event-stream"))
+    row = ask(server, tmp_path, monkeypatch)
+    assert row["stop_reason"] == "refusal" and json.loads(row["stop_details"]) == why
+
+
+def test_a_kind_of_block_that_the_sdk_does_not_know_is_recorded_and_not_printed(tmp_path, monkeypatch, recwarn):
+    """Python prints a warning, Docker keeps what is printed, and /delete cannot erase that."""
+    server, block = FakeModel(), {"type": "new_tool_result", "tool_use_id": "1", "content": "the code is CANARY"}
+    server.will(block)
+    assert json.loads(ask(server, tmp_path, monkeypatch)["content"]) == [block]
+    assert not [warning for warning in recwarn if "CANARY" in str(warning.message)]
 
 
 def test_a_reply_goes_with_the_attempt_that_it_answers(make_rig, monkeypatch):

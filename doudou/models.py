@@ -91,5 +91,7 @@ class Model:
         if not all(isinstance(block.input, dict) for block in reply.content
                    if block.type in ("tool_use", "server_tool_use")):
             raise ValueError
-        reply.to_json()  # fails on half a character, which could not be logged, shown or sent back
+        # This fails on half a character, which could not be logged, shown or sent back. A warning would print a part of
+        # what the model sent, and /delete cannot erase that.
+        reply.to_json(warnings=False)
         return reply

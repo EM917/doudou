@@ -14,10 +14,11 @@ CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, asked REAL NOT NULL, m
 CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
     earlier INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS replaced (id INTEGER PRIMARY KEY, path TEXT NOT NULL, sha256 TEXT, content TEXT);
-CREATE TABLE IF NOT EXISTS replies (id INTEGER PRIMARY KEY, at REAL NOT NULL, stop_reason TEXT NOT NULL, usage TEXT,
-    content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS replies (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT, stop_reason TEXT NOT NULL,
+    stop_details TEXT, usage TEXT, content TEXT NOT NULL);
 """  # replaced: the id is that of the call; without sha256 there was no file, and without content it was not text
-# replies: the id is that of the request in sent; usage holds the API's own token counts, and is empty if it gave none
+# replies: the id is that of the request in sent. The API says which model answered (it can differ from the one asked
+# for), why it declined, and the token counts. What it leaves out is empty.
 
 
 class Store:
@@ -91,10 +92,14 @@ class Store:
         return number
 
     def received(self, number, reply):
-        """The whole reply to this request, as the API gave it."""
-        usage = json.dumps(reply["usage"]) if reply.get("usage") else None
-        self._run("INSERT INTO replies (id, at, stop_reason, usage, content) VALUES (?, ?, ?, ?, ?)",
-                  (number, time.time(), reply["stop_reason"], usage, json.dumps(reply["content"], ensure_ascii=False)))
+        """The whole reply to this request, as the API gave it. But if it ended in the middle of a tool call, the SDK
+        has left out the argument that was not finished."""
+        details, usage = (json.dumps(reply[key], ensure_ascii=False) if reply.get(key) else None
+                          for key in ("stop_details", "usage"))
+        self._run("INSERT INTO replies (id, at, model, stop_reason, stop_details, usage, content) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  (number, time.time(), reply.get("model"), reply["stop_reason"], details, usage,
+                   json.dumps(reply["content"], ensure_ascii=False)))
 
     def request(self, number):
         """The whole body of one request, as it was sent, or None."""
