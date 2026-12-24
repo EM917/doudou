@@ -20,7 +20,7 @@ from datetime import datetime
 
 from doudou.agent import Agent, source
 from doudou.choices import Choices
-from doudou.config import LEVELS, ConfigError, load
+from doudou.config import LEVELS, ConfigError, load, outside
 from doudou.gate import Gate
 from doudou.phone import Phone, TelegramError, marked, visible
 from doudou.plans import Plans
@@ -180,7 +180,7 @@ class Daemon:
                             "conversation. To add a model, edit config.toml on the computer.")
         elif name == "/export":
             folder = self.store.export(f"{self.plans.now():%Y-%m-%d-%H%M%S}")
-            self.phone.tell(f"Written on the computer, and not sent here:\n{folder}")
+            self.phone.tell(f"Written on the computer, and not sent here:\n{outside(str(folder))}")
         elif self.busy():
             state = ("A card is waiting for your Approve or Deny" if self.gate.pending else "A task is still running")
             self.phone.tell(f"{state}, so this was not read. Send it again later, or cancel the task with /stop.")
@@ -376,7 +376,7 @@ def main():
         config = load(sys.argv[1] if len(sys.argv) == 2 else "config.toml")
         daemon = Daemon(config, Phone(config.telegram_token, config.allowed_user_id))
     except (ConfigError, OSError) as error:  # OSError: a file that this user cannot open
-        sys.exit(str(error))
+        sys.exit(outside(str(error)))
     daemon.run()
 
 

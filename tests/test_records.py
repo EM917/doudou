@@ -4,12 +4,13 @@ import os
 import stat
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from conftest import wait_until
 from fakes import STRANGER, text, thinking, timeless, tool
 
-from doudou import models
+from doudou import config, models
 from doudou.store import Store
 
 
@@ -99,6 +100,13 @@ def test_export_reads_back_and_does_not_go_through_telegram(rig):
     assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700] + [0o600] * 3
     message, = rig.telegram.sent[before:]
     assert message["method"] == "sendMessage" and str(folder) in message["text"] and "CANARY" not in str(message)
+
+
+def test_in_docker_the_export_is_named_as_it_is_on_the_computer(rig, monkeypatch):
+    monkeypatch.setattr(config, "IN_DOCKER", True)
+    monkeypatch.setattr(rig.daemon.store, "export", lambda name: Path("/doudou/data/exports", name))
+    rig.telegram.message("/export")
+    assert "\n./data/exports/2" in rig.said("(./ is Doudou's folder on the computer".replace("'", "&#x27;"))["text"]
 
 
 def files_with(rig, part):

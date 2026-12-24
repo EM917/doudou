@@ -159,7 +159,7 @@ You need macOS or Linux, a Telegram account, and either a [Claude API key](https
    mkdir -p workspace run data
    ```
 
-3. Put the token, and the API key if you use Claude, in `secrets.env`. In `config.toml`, list your models, set `allowed_user_id = 1` for now, and set `timezone`. Doudou plans and shows all times in that zone, and in UTC without that line.
+3. Put the token, and the API key if you use Claude, in `secrets.env`. In `config.toml`, list your models and set `timezone`. `allowed_user_id` can stay `1` for now. Doudou plans and shows all times in that zone, and in UTC without that line.
 4. Start it, in one of the ways below.
 5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
@@ -170,7 +170,7 @@ echo "DOUDOU_UID=$(id -u)" > .env
 docker compose up --build
 ```
 
-Doudou stops when this command ends. Add `--detach` to keep it running in the background. The folder that `/export` names on the phone, `/doudou/data/exports/`, is `data/exports/` here.
+Doudou stops when this command ends. Add `--detach` to keep it running in the background.
 
 **On a rented server.** There Doudou can answer all the time, also while your own computer is off. But the hosting company could read the disk, with your files, your records and your keys on it. If you do not want that, use a machine of your own that stays on.
 

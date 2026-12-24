@@ -16,11 +16,13 @@ LEVELS = {  # what each tool may be set to, from loose to strict
 }
 # For a tool that config.toml does not name. An old file must not let a new tool run without asking.
 DEFAULTS = {name: "log" if name == "read_file" else "ask" for name in LEVELS}
+NOBODY = 1  # the allowed_user_id of a new setup, whose owner does not know the number yet
 OLLAMA = "ollama/"  # a model with this prefix runs on this computer; any other goes to the Claude API
 MODEL = re.compile(rf"claude-[\w.-]+|{OLLAMA}[\w./:-]+")
 OLLAMA_CLOUD = re.compile(rf"{OLLAMA}.*[:-]cloud", re.IGNORECASE)  # Ollama sends these on to its own servers
 # host.docker.internal is Docker's name for the computer that a container runs on; elsewhere it can be any other.
 IN_DOCKER = Path("/.dockerenv").exists()
+FOLDER = "/doudou/"  # where compose.yaml puts Doudou's folder in the container
 THIS_COMPUTER = re.compile(r"http://(localhost|127\.0\.0\.1|\[::1\]" + r"|host\.docker\.internal" * IN_DOCKER
                            + r")(:\d+)?/?")
 
@@ -51,15 +53,23 @@ class Config:
         return self.home / "run" / "runner.sock"
 
 
-CHECKS = {
-    "allowed_user_id": lambda value: type(value) is int and value > 0,
-    "models": lambda value: type(value) is list and value and all(
+CHECKS = {  # for each setting, when a value is valid, and what to write in place of one that is not
+    "allowed_user_id": (lambda value: type(value) is int and value > 0,
+                        "your numeric Telegram user id, or 1 until Doudou prints yours"),
+    "models": (lambda value: type(value) is list and value and all(
         type(name) is str and MODEL.fullmatch(name) and not OLLAMA_CLOUD.fullmatch(name) for name in value),
-    "approval_timeout_seconds": lambda value: type(value) is int and 0 < value <= 86_400,
-    "local_only": lambda value: type(value) is bool,
-    "ollama_url": lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
-    "timezone": lambda value: type(value) is str and value in zoneinfo.available_timezones(),
-    "tools": lambda value: type(value) is dict,  # for what is in it, see problem_in
+               'a list of names like "claude-opus-5-6". For a model in Ollama on this computer, put ollama/ in front, '
+               'like "ollama/qwen3.5:9b". One that Ollama runs in its cloud is refused'),
+    "approval_timeout_seconds": (lambda value: type(value) is int and 0 < value <= 86_400,
+                                 "a number of seconds from 1 to 86400"),
+    "local_only": (lambda value: type(value) is bool, "true or false"),
+    "ollama_url": (lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
+                   "the address of Ollama on this computer, like "
+                   f'"http://{"host.docker.internal" if IN_DOCKER else "127.0.0.1"}:11434"'),
+    "timezone": (lambda value: type(value) is str and value in zoneinfo.available_timezones(),
+                 'a name like "America/Los_Angeles". config.example.toml says where the list is'),
+    "tools": (lambda value: type(value) is dict,  # for what is in it, see problem_in
+              "the line [tools], and below it a line for each tool, as in config.example.toml"),
 }
 REQUIRED = ("allowed_user_id", "models", "approval_timeout_seconds")
 
@@ -75,6 +85,13 @@ def problem_in(tools):
         if level not in LEVELS[name]:
             return f"{name} has to be one of these: {json.dumps(LEVELS[name])[1:-1]}."
     return None
+
+
+def outside(text):
+    """A message with the paths as they are on the computer, where nobody can find the container's own."""
+    if not IN_DOCKER or FOLDER not in text:
+        return text
+    return f"{text.replace(FOLDER, './')}\n(./ is Doudou's folder on the computer, the one with compose.yaml.)"
 
 
 def read_own_file(path):
@@ -96,9 +113,12 @@ def load(path):
     tools = settings.get("tools", {})
     if type(tools) is dict and (problem := problem_in(tools)):  # now, because a setting that is in there seems missing
         raise ConfigError(f"{path}: {problem}")
-    for name, valid in CHECKS.items():
-        if name in REQUIRED and name not in settings or name in settings and not valid(settings[name]):
-            raise ConfigError(f"{path}: {name} is missing or not valid. See config.example.toml.")
+    for name, (valid, right) in CHECKS.items():
+        if name in REQUIRED and name not in settings:
+            raise ConfigError(f"{path}: {name} is missing. Write {right}.")
+        if name in settings and not valid(settings[name]):
+            value = json.dumps(settings[name], ensure_ascii=False, default=str)
+            raise ConfigError(f"{path}: {name} = {value} is not valid. Write {right}.")
     cloud = [name for name in settings["models"] if not name.startswith(OLLAMA)]
     if cloud and settings.get("local_only"):
         raise ConfigError(f"{path}: local_only is on, but these models are not on this computer: {', '.join(cloud)}.")
@@ -109,7 +129,7 @@ def load(path):
     if secrets_file.exists():
         for line in read_own_file(secrets_file).splitlines():
             name, _, value = line.partition("=")
-            secrets[name.strip()] = value.strip()
+            secrets[name.strip()] = value.strip().strip("\"'").strip()  # no token or key has quotes in it
     token, key = (os.environ.get(name) or secrets.get(name, "") for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"))
     needed = {"TELEGRAM_BOT_TOKEN": token} | ({"ANTHROPIC_API_KEY": key} if cloud else {})
     if wrong := [name for name, value in needed.items() if len(value.split()) != 1]:

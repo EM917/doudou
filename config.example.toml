@@ -1,7 +1,7 @@
 # Copy to config.toml, fill in, and run: chmod 600 config.toml
 
 # Your numeric Telegram user id. Updates from anyone else are dropped.
-allowed_user_id = 0
+allowed_user_id = 1  # nobody, until Doudou prints yours (Quick start, step 5)
 
 # The models you trust. The phone can switch between these and no others; a fresh install starts with the top one.
 #   "claude-..."  goes to the Claude API: https://platform.claude.com/docs/en/about-claude/models/overview
