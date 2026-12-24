@@ -6,7 +6,7 @@ import time
 
 import pytest
 from conftest import wait_until
-from fakes import STRANGER, text, thinking, tool
+from fakes import STRANGER, text, thinking, timeless, tool
 
 from doudou import models
 
@@ -118,7 +118,7 @@ def test_delete_leaves_nothing_on_this_computer(rig):
     assert (rig.workspace / "notes.txt").exists()  # the owner's own files are not records
     rig.telegram.message("fresh")
     rig.model.wait_for_requests(4)
-    assert rig.model.requests[3]["messages"] == [{"role": "user", "content": "fresh"}]
+    assert timeless(rig.model.requests[3]["messages"]) == [{"role": "user", "content": "fresh"}]
     assert rig.daemon.store.request(1) == rig.model.requests[3]
     rig.telegram.message("/log")
     rig.said("(none)")

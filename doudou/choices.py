@@ -39,7 +39,13 @@ class Choices:
 
     def save(self, model, tools):
         """Change the file, then the setting: what the phone shows is what a restart brings back."""
-        draft = self.path.with_suffix(".new")
-        draft.write_text(json.dumps({"model": model, "tools": tools}))
-        os.replace(draft, self.path)
+        replace_file(self.path, {"model": model, "tools": tools})
         self.model, self.tools = model, tools
+
+
+def replace_file(path, value):
+    """Write a file for this user alone, and swap it in with one step: a crash leaves the old one or the new one."""
+    draft = path.with_suffix(".new")
+    draft.write_text(json.dumps(value))
+    draft.chmod(0o600)
+    os.replace(draft, path)

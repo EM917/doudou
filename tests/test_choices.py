@@ -7,7 +7,7 @@ import threading
 
 import pytest
 from conftest import REPO, wait_until
-from fakes import FakeModel, text, tool
+from fakes import FakeModel, text, timeless, tool
 
 from doudou import config
 from doudou.config import LEVELS
@@ -51,7 +51,7 @@ def test_a_switch_takes_nothing_from_the_old_conversation_along(make_rig):
     rig.telegram.message("hello")
     rig.model.wait_for_requests(1)
     rig.idle()
-    assert rig.model.requests[0]["messages"] == [{"role": "user", "content": "hello"}]
+    assert timeless(rig.model.requests[0]["messages"]) == [{"role": "user", "content": "hello"}]
     rig.telegram.message("/model 1")
     rig.telegram.message("/model 2")
     rig.telegram.message("again")
@@ -238,7 +238,9 @@ def test_a_read_card_names_the_real_file_and_a_link_swapped_in_later_is_not_foll
 
 
 @pytest.mark.parametrize("name, args", [("read_file", {"path": "a"}), ("write_file", {"path": "a", "content": "x"}),
-                                        ("run_command", {"command": "touch a"}), ("web_search", {"question": "a?"})])
+                                        ("run_command", {"command": "touch a"}), ("web_search", {"question": "a?"}),
+                                        ("plan", {"at": "2999-01-01 08:00", "repeat": "once", "kind": "message",
+                                                  "text": "a"})])
 def test_a_tool_that_is_off_is_not_offered_and_does_not_run(make_rig, name, args):
     rig = make_rig(settings=f'[tools]\n{name} = "off"')
     rig.start_daemon()
@@ -246,14 +248,14 @@ def test_a_tool_that_is_off_is_not_offered_and_does_not_run(make_rig, name, args
     rig.telegram.message("go")
     rig.said("ok")
     assert name not in [offered["name"] for offered in rig.model.requests[0]["tools"]]
-    assert len(rig.model.requests[0]["tools"]) == 3 and len(rig.model.requests) == 2
+    assert len(rig.model.requests[0]["tools"]) == 4 and len(rig.model.requests) == 2
     assert rig.rows()[0]["decision"] == "denied: the tool is off" and rig.rows()[0]["started"] is None
     assert rig.model.results()[0]["is_error"] and not any(rig.workspace.iterdir())
     assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
 
 
 def test_every_tool_can_be_off(make_rig):
-    rig = make_rig(settings='[tools]\nread_file = "off"\nwrite_file = "off"\nrun_command = "off"\nweb_search = "off"')
+    rig = make_rig(settings="[tools]\n" + "\n".join(f'{name} = "off"' for name in LEVELS))
     rig.start_daemon()
     rig.telegram.message("hello")
     rig.said("ok")
@@ -316,7 +318,7 @@ def test_the_phone_can_only_make_a_tool_stricter(make_rig, name):
 def test_there_is_no_other_setting(rig, words):
     rig.telegram.message(f"/tools {words}")
     rig.said("Write it like this: /tools read_file ask")
-    assert [rig.daemon.choices.level(name) for name in LEVELS] == ["log", "ask", "ask", "ask"]
+    assert [rig.daemon.choices.level(name) for name in LEVELS] == ["log", "ask", "ask", "ask", "ask"]
 
 
 def test_neither_a_restart_nor_delete_loosens_a_tool_but_the_computer_can(rig):

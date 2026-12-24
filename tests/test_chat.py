@@ -7,7 +7,7 @@ import time
 
 import pytest
 from conftest import wait_until
-from fakes import OWNER, STRANGER, text, thinking, tool
+from fakes import OWNER, STRANGER, text, thinking, timeless, tool
 
 from doudou import daemon
 from doudou.agent import encode
@@ -24,7 +24,7 @@ def test_other_people_and_groups_are_dropped(rig, capsys):
     rig.telegram.message("hello")
     rig.said("ok")
     assert len(rig.model.requests) == 1
-    assert rig.model.requests[0]["messages"] == [{"role": "user", "content": "hello"}]
+    assert timeless(rig.model.requests[0]["messages"]) == [{"role": "user", "content": "hello"}]
     assert len(rig.telegram.sent) == 2  # that it started, and the answer
     assert f"dropped an update from user id {STRANGER}" in capsys.readouterr().out  # the README uses it to find an id
 
@@ -55,7 +55,7 @@ def test_the_conversation_continues_until_start(rig):
     rig.said("New conversation.")
     rig.telegram.message("three")
     rig.model.wait_for_requests(3)
-    assert [m["content"] for m in rig.model.requests[2]["messages"]] == ["three"]
+    assert [m["content"] for m in timeless(rig.model.requests[2]["messages"])] == ["three"]
 
 
 def test_the_history_goes_back_to_the_model_unchanged(rig):
@@ -146,7 +146,7 @@ def test_a_message_during_a_task_does_not_start_another(rig):
 
 def test_an_update_that_telegram_repeats_is_handled_once(rig, monkeypatch):
     real = rig.daemon.phone.updates
-    monkeypatch.setattr(rig.daemon.phone, "updates", lambda offset: [u for u in real(offset) for _ in range(2)])
+    monkeypatch.setattr(rig.daemon.phone, "updates", lambda *args: [u for u in real(*args) for _ in range(2)])
     rig.telegram.message("/tools")
     rig.said("run_command: ask")  # from here on, every update comes twice
     rig.telegram.message("/log")
@@ -161,7 +161,7 @@ def test_an_update_with_a_lower_number_is_heard(rig, monkeypatch):
     rig.telegram.message("/tools")
     rig.said("run_command: ask")
     real, late = rig.daemon.phone.updates, [{**rig.telegram.updates[0], "update_id": 0}]
-    monkeypatch.setattr(rig.daemon.phone, "updates", lambda offset: [late.pop()] if late else real(offset))
+    monkeypatch.setattr(rig.daemon.phone, "updates", lambda *args: [late.pop()] if late else real(*args))
     rig.said("run_command: ask", after=len(rig.telegram.sent))
 
 

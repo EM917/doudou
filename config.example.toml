@@ -14,6 +14,10 @@ local_only = false
 # No answer to an approval card in this many seconds means no.
 approval_timeout_seconds = 300
 
+# Your time zone, for reminders and for the date and time that the model gets: a name like "America/Los_Angeles",
+# from the column "TZ identifier" of https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+timezone = "UTC"
+
 # Where Ollama listens. It has to be this computer. In Docker, use http://host.docker.internal:11434
 # ollama_url = "http://127.0.0.1:11434"
 
@@ -24,3 +28,5 @@ write_file = "ask"   # "ask" or "off"
 run_command = "ask"  # "ask" or "off"
 # A web search needs a Claude model, and its question goes to Anthropic. One with a web address in it always waits.
 web_search = "log"   # "log": searches without asking, and is logged. "ask" or "off". Without this line: "ask"
+# Reminders, and requests that start at a set time. A request always waits for your Approve before it is planned.
+plan = "log"         # "log": sets a reminder without asking, and is logged. "ask" or "off". Without this line: "ask"

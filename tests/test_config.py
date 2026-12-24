@@ -29,7 +29,7 @@ def test_a_good_setup_loads_and_does_not_print_secrets(setup):
 def test_a_tool_that_the_file_does_not_name_asks_unless_it_reads(setup):
     """A file from before a tool was there must not let that tool run without asking."""
     assert config.load(setup()).tools == {
-        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask"}
+        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask", "plan": "ask"}
     assert config.load(setup(GOOD + '[tools]\nweb_search = "log"\n')).tools["web_search"] == "log"
 
 
@@ -51,6 +51,8 @@ def test_secrets_can_come_from_the_environment(setup, monkeypatch):
     ({"settings": GOOD.replace("7", "true")}, "allowed_user_id"),
     ({"settings": GOOD + "allow_all = true\n"}, "unknown setting allow_all"),
     ({"settings": GOOD.replace("= 5", "= 10000000000")}, "approval_timeout_seconds"),  # more than a timer can hold
+    *(({"settings": GOOD + f"timezone = {name}\n"}, "timezone")
+      for name in ('"Los Angeles"', '"america/los_angeles"', '"../zoneinfo/UTC"', '""', "-8", '["UTC"]')),
     ({"settings": "allowed_user_id ="}, "config.toml"),
     ({"secrets": "TELEGRAM_BOT_TOKEN=t\n"}, "ANTHROPIC_API_KEY"),
     ({"secrets": "TELEGRAM_BOT_TOKEN=t # my bot\nANTHROPIC_API_KEY=k\n"}, "Set TELEGRAM_BOT_TOKEN in"),
@@ -66,4 +68,5 @@ def test_the_example_config_needs_an_owner_and_is_otherwise_valid(setup):
     with pytest.raises(config.ConfigError, match="allowed_user_id"):
         config.load(setup(settings=example))
     loaded = config.load(setup(settings=example.replace("allowed_user_id = 0", "allowed_user_id = 7")))
-    assert loaded.tools == {"read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "log"}
+    assert loaded.tools == {
+        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log"}

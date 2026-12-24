@@ -1,4 +1,4 @@
-"""The daemon: polls Telegram, answers commands, and runs one agent task at a time.
+"""The daemon: polls Telegram, answers commands, does what is planned, and runs one agent task at a time.
 
 It holds the bot token, the API key, the records and the approval gate. It never
 touches the workspace itself; that is the runner's job. A web search is one more
@@ -9,7 +9,9 @@ Usage: python -m doudou.daemon [config.toml]
 import collections
 import fcntl
 import json
+import math
 import os
+import re
 import sys
 import threading
 import time
@@ -19,17 +21,21 @@ from doudou.agent import Agent, source
 from doudou.choices import Choices
 from doudou.config import LEVELS, ConfigError, load
 from doudou.gate import Gate
-from doudou.phone import Phone, TelegramError, visible
+from doudou.phone import Phone, TelegramError, marked, visible
+from doudou.plans import Plans
 from doudou.store import Store
 
 HELP = """New conversation. Send me a message to start.
 
-File changes and commands wait for your Approve, and so does a web search with a web address in it. /tools shows if \
-reads and other searches do too. Every tool call is logged.
+File changes and commands wait for your Approve, and so do a web search with a web address in it and a request for \
+a set time. /tools shows if reads, other searches and reminders do too. Every tool call is logged.
+
+You can say: remind me tomorrow at three to call the bank.
 
 /undo puts back what the last file change replaced, /undo 12 what call 12 replaced
 /log shows the last tool calls, /log 12 shows one in full
 /sent shows the last requests to a model, /sent 12 shows one in full
+/plans shows your reminders and the requests for a set time, /plans off 3 removes one
 /model shows the models you trust, /model 2 switches
 /tools shows what each tool may do, and makes it stricter
 /stop cancels the current task and denies anything pending
@@ -38,6 +44,7 @@ reads and other searches do too. Every tool call is logged.
 /delete erases them, after you confirm"""
 
 PAUSE = 5  # seconds, after Telegram could not be reached
+WAIT, SHORT_WAIT = 50, 5  # seconds that Telegram may hold a request for updates; the short one while a task runs
 LOOSEN = "On the computer: edit config.toml, delete data/phone.json and restart the daemon."
 
 
@@ -48,7 +55,8 @@ class Daemon:
         self.gate = Gate(config.approval_timeout_seconds)
         self.wipe = Gate(60)  # for the card that /delete sends
         self.choices = Choices(config)
-        self.agent = Agent(config, phone, self.store, self.gate, self.choices)
+        self.plans = Plans(config)
+        self.agent = Agent(config, phone, self.store, self.gate, self.choices, self.plans)
         self.task = None
         self.cancel = threading.Event()
 
@@ -68,7 +76,7 @@ class Daemon:
         offset, seen = 0, collections.deque(maxlen=100)
         while True:
             try:
-                updates = self.phone.updates(offset)
+                updates = self.phone.updates(offset, self.patience())
             except TelegramError as error:
                 if error.code in (401, 404):
                     sys.exit("Telegram does not accept the bot token.")
@@ -85,6 +93,42 @@ class Daemon:
                 except Exception as error:  # one odd update must not end the daemon
                     report(error)
                     self.phone.tell(f"Internal error ({type(error).__name__}). Your last message was not handled.")
+            try:  # only now that Telegram has answered: after a sleep the network can take a while to come back
+                self.run_plans()
+            except Exception as error:
+                report(error)
+                self.phone.tell(f"Internal error ({type(error).__name__}). A plan that was due did not run.")
+
+    def next_plan(self):
+        """The plan that is due next, or None. A request has to wait for the task that runs, a message does not."""
+        busy = self.busy()
+        plans = [plan for plan in self.plans.all if plan.kind == "message" or not busy]
+        return min(plans, key=lambda plan: self.plans.left(plan.when), default=None) if self.may_run_plans() else None
+
+    def may_run_plans(self):
+        return self.choices.level("plan") != "off"
+
+    def patience(self):
+        """How long to wait for updates: until the next plan is due, and never long while a task runs, because it can
+        set a plan for the next minute and it can hold up a request."""
+        most = SHORT_WAIT if self.busy() else WAIT
+        plan = self.next_plan()
+        return max(0, min(most, math.ceil(self.plans.left(plan.when)))) if plan else most
+
+    def run_plans(self):
+        """Send or start what is due. The next time is saved before that. So if the daemon dies in between, this one
+        time is lost. The other way round it would come twice, and a request that runs twice can do harm."""
+        while (plan := self.next_plan()) and self.plans.left(plan.when) <= 0:
+            self.plans.move_on(plan)
+            overdue, text = self.plans.overdue(plan), marked(visible(plan.text))
+            if plan.kind == "message":
+                self.phone.tell(f"Reminder {plan.number}, set by {plan.model} on {plan.made}{overdue}:", text)
+            else:
+                self.agent.start_over()
+                self.phone.tell(f"Plan {plan.number}, {plan.rhythm}{overdue}: this request starts now, in a new "
+                                f"conversation.\n{self.where()}", text)
+                self.agent.news = self.plans.note(plan, self.agent.model)
+                self.begin(self.agent.run, plan.text)
 
     def handle(self, update):
         tap, message = update.get("callback_query"), update.get("message")
@@ -124,6 +168,8 @@ class Daemon:
             self.show_sent(rest.lstrip("#"))
         elif name == "/tools":
             self.set_tool(rest.split())
+        elif name == "/plans":
+            self.remove_plan(rest) if rest else self.show_plans()
         elif name == "/model" and not rest:
             models = "\n".join(f"{number} {model.name} at {model.host}"
                                for number, model in enumerate(self.agent.models.values(), 1))
@@ -139,8 +185,8 @@ class Daemon:
             approval = self.wipe.open(b"delete")
             self.phone.tell("Erase the log, the record of sent requests, the old versions for /undo and this "
                             "conversation from the computer?\n"
-                            "This cannot be undone. It does not touch your workspace, your exports or your tool "
-                            "settings, nor the copies that Telegram and a cloud model's provider hold.",
+                            "This cannot be undone. It does not touch your workspace, your exports, your plans or "
+                            "your tool settings, nor the copies that Telegram and a cloud model's provider hold.",
                             buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
         elif name == "/undo":
             self.undo(rest.lstrip("#"))
@@ -149,7 +195,7 @@ class Daemon:
             self.phone.tell(HELP)
         elif not name or name.startswith("/"):
             self.phone.tell("I can read text messages and these commands: "
-                            "/start /undo /log /sent /model /tools /stop /export /delete")
+                            "/start /undo /log /sent /plans /model /tools /stop /export /delete")
         else:
             self.begin(self.agent.run, text)
 
@@ -186,6 +232,25 @@ class Daemon:
             return f"#{row['id']} made a new file, so there is no old version."
         return f"#{row['id']} replaced a file that was not text. Its old version was not kept."
 
+    def remove_plan(self, words):
+        verb, _, number = words.partition(" ")
+        number = number.strip().lstrip("#")
+        plan = next((plan for plan in self.plans.all if str(plan.number) == number), None)
+        if verb != "off" or not number.isdecimal():
+            self.phone.tell("Write it like this: /plans off 3")
+        elif not plan:
+            self.phone.tell(f"There is no plan {number}. /plans lists them.")
+        else:
+            self.plans.remove(plan)
+            self.phone.tell(f"Plan {number} is removed: {plan.rhythm}.")
+
+    def show_plans(self):
+        plans = [f"Plan {plan.number}: {plan.day}, {plan.repeat}\n{plan.kind}, set by {plan.model} on {plan.made}\n"
+                 f"{marked(visible(plan.text))}" for plan in sorted(self.plans.all, key=lambda plan: plan.at)]
+        off = "" if self.may_run_plans() else f"\nThe tool plan is off, so none of these runs. {LOOSEN}"
+        self.phone.tell(f"Your plans, {self.plans.zone.key} time. /plans off and a number removes one.{off}",
+                        "\n\n".join(plans) or "(none)")
+
     def switch_model(self, number):
         names = list(self.agent.models)
         if not (number.isdecimal() and 1 <= int(number) <= len(names)):
@@ -207,6 +272,8 @@ class Daemon:
         known = [tool["name"] for tool in self.agent.known]
         lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})"
                  + ("" if tool in known else ", but not with a local model") for tool, levels in LEVELS.items()]
+        if not self.may_run_plans():
+            lines.append("While plan is off, nothing that is planned runs either. /plans shows what there is.")
         self.phone.tell("\n".join([*lines, "\n/tools read_file ask makes that tool stricter. To loosen one:", LOOSEN]))
 
     def delete(self):
@@ -272,8 +339,8 @@ def gist(new):
         return "(sent again)"
     if new[-1]["role"] == "assistant":  # a paused search, sent back to be finished
         return "(the search goes on)"
-    last = new[-1]["content"]
-    return last if isinstance(last, str) else last[-1]["content"]
+    last = new[-1]["content"]  # without the line with the time, which the list shows already
+    return re.sub(r"\A\[.*\]\n", "", last) if isinstance(last, str) else last[-1]["content"]
 
 
 def outcome(row):

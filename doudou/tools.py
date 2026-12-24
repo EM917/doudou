@@ -1,4 +1,4 @@
-"""The four tools: what the model is told about them, the input check, and the call to the runner."""
+"""The five tools: what the model is told about them, the input check, and the call to the runner."""
 import json
 import socket
 
@@ -21,6 +21,12 @@ TOOLS = [
           "does the search sees only this question: no file, and nothing of this conversation. Leave private details "
           "out. The owner must approve a question with a web address in it, so put one in only to have that page read.",
           question="A question that stands on its own."),
+    _tool("plan", "Set a reminder or a request for later, when the owner asks for one. A message is sent to the owner "
+          "at that time as it is, and no model runs. A request goes to the model at that time as if the owner had sent "
+          "it, in a new conversation, so write one that stands on its own. The owner must approve a request.",
+          at="The time on the owner's clock, like 2026-12-24 15:00. If it repeats, the time to begin.",
+          repeat="once, daily, weekdays (Monday to Friday) or weekly.", kind="message or request.",
+          text="The text of the message or the request."),
 ]
 
 

@@ -2,6 +2,7 @@
 import os
 import re
 import tomllib
+import zoneinfo
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,6 +11,7 @@ LEVELS = {  # what each tool may be set to, from loose to strict
     "write_file": ("ask", "off"),
     "run_command": ("ask", "off"),
     "web_search": ("log", "ask", "off"),
+    "plan": ("log", "ask", "off"),
 }
 # For a tool that config.toml does not name. An old file must not let a new tool run without asking.
 DEFAULTS = {name: "log" if name == "read_file" else "ask" for name in LEVELS}
@@ -36,6 +38,7 @@ class Config:
     api_key: str = field(repr=False)  # empty when every model is local
     local_only: bool = False
     ollama_url: str = "http://127.0.0.1:11434"
+    timezone: str = "UTC"
     tools: dict = field(default_factory=DEFAULTS.copy)
 
     @property
@@ -54,6 +57,7 @@ CHECKS = {
     "approval_timeout_seconds": lambda value: type(value) is int and 0 < value <= 86_400,
     "local_only": lambda value: type(value) is bool,
     "ollama_url": lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
+    "timezone": lambda value: type(value) is str and value in zoneinfo.available_timezones(),
     "tools": lambda value: type(value) is dict and all(level in LEVELS.get(name, ()) for name, level in value.items()),
 }
 REQUIRED = ("allowed_user_id", "models", "approval_timeout_seconds")

@@ -33,6 +33,11 @@ def visible(text):
     return GAP.sub(lambda found: f"<U+0020 x {len(found[0])}>", text)
 
 
+def marked(text):
+    """Give each line of a quoted text a mark, so that none can pass for a line of the message around it."""
+    return "\n".join(f"| {line}" for line in text.split("\n"))
+
+
 class Phone:
     def __init__(self, token, chat, api="https://api.telegram.org"):
         self.url, self.chat = f"{api}/bot{token}/", chat
@@ -68,9 +73,9 @@ class Phone:
             except Exception as error:  # no network, a timeout, half an answer, or one that is not from Telegram
                 raise TelegramError(0, type(error).__name__) from None
 
-    def updates(self, offset):
-        return self.call("getUpdates", {"offset": offset, "timeout": 50,
-                                        "allowed_updates": ["message", "callback_query"]}, timeout=70)
+    def updates(self, offset, wait=50):
+        return self.call("getUpdates", {"offset": offset, "timeout": wait,
+                                        "allowed_updates": ["message", "callback_query"]}, timeout=wait + 20)
 
     def send(self, *args, **options):
         """Send a message, and return its number or raise the error."""

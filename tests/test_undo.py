@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from fakes import tool
+from fakes import timeless, tool
 
 from doudou import agent
 from doudou.store import SCHEMA
@@ -85,7 +85,7 @@ def test_an_undo_that_is_denied_changes_nothing(rig):
     rig.idle()
     rig.telegram.message("next")
     rig.model.wait_for_requests(3)
-    assert rig.model.requests[-1]["messages"][-1]["content"] == "next"
+    assert timeless(rig.model.requests[-1]["messages"])[-1]["content"] == "next"
 
 
 def test_undo_does_not_overwrite_what_changed_after_its_card(rig):
@@ -222,13 +222,13 @@ def test_the_model_is_told_that_its_memory_of_the_files_is_old(rig):
         rig.telegram.message(words)
         rig.model.wait_for_requests(count + 1)
         rig.idle()
-    said = [message["content"] for message in rig.model.requests[-1]["messages"] if message["role"] == "user"]
+    said = [message["content"] for message in timeless(rig.model.requests[-1]["messages"]) if message["role"] == "user"]
     assert said[-2:] == [f"{agent.AFTER_UNDO}next", "and then"]
     undo(rig)
     rig.telegram.message("/start")
     rig.telegram.message("hello")
     rig.model.wait_for_requests(count + 2)
-    assert rig.model.requests[-1]["messages"] == [{"role": "user", "content": "hello"}]
+    assert timeless(rig.model.requests[-1]["messages"]) == [{"role": "user", "content": "hello"}]
 
 
 def test_old_versions_outlive_a_restart_and_are_exported_and_erased(rig):

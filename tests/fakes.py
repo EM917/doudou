@@ -49,6 +49,7 @@ def cleaned(text):
 class FakeTelegram(Server):
     def __init__(self):
         self.updates, self.sent, self.failing, self.closed = [], [], {}, False
+        self.hold = None  # how many seconds the latest request for updates was ready to wait
         self.confirmed = 0  # a request for update 5 confirms those before it, and they are not sent again
         super().__init__()
 
@@ -67,9 +68,9 @@ class FakeTelegram(Server):
             if method == "getUpdates":
                 if self.closed:
                     return handler.reply(401, b'{"ok": false, "description": "Unauthorized"}')
-                self.confirmed = max(self.confirmed, params["offset"])
+                self.confirmed, self.hold = max(self.confirmed, params["offset"]), params["timeout"]
                 fresh = lambda: [u for u in self.updates if u["update_id"] >= self.confirmed]
-                self.changed.wait_for(lambda: fresh() or self.closed, timeout=0.2)
+                self.changed.wait_for(lambda: fresh() or self.closed, timeout=min(0.2, params["timeout"]))
                 return handler.reply(200, json.dumps({"ok": True, "result": fresh()}).encode())
             if self.failing.get(method):
                 code, extra = self.failing[method].pop(0)
@@ -98,6 +99,15 @@ class FakeTelegram(Server):
             found = self.changed.wait_for(find, timeout=seconds)
             assert found, f"not sent within {seconds} s; sent so far: {self.sent[after:]}"
             return found
+
+
+def timeless(messages):
+    """The messages, without the line that tells the model the time. Each one from the owner has to start with it."""
+    owners = [message for message in messages if isinstance(message["content"], str)]
+    line = re.compile(r"\[[A-Z][a-z]+day, \d{4}-\d\d-\d\d \d\d:\d\d, [\w/]+\]\n")
+    assert owners and all(line.match(message["content"]) for message in owners), owners
+    return [{**message, "content": line.sub("", message["content"], count=1)} if message in owners else message
+            for message in messages]
 
 
 def text(content):

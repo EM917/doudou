@@ -4,7 +4,7 @@ Run an agent on your own machine from your phone. No file is changed and no comm
 
 You stay in control of your agent and your data. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call and every request to a model is written down on that machine, where you can read it, export it or erase it.
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server. So web search, which needs Claude, has been tested against a stand-in and has not yet done a real search.
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server. So web search, which needs Claude, has been tested against a stand-in and has not yet done a real search. Reminders and planned requests are newer than the run in Docker: only the tests have tried them, with a clock that the tests set.
 
 ## Why
 
@@ -63,6 +63,7 @@ The `|` marks what is quoted from the call, and a message with the model's own w
 | `/undo`, `/undo 12` | puts back what the last file change replaced, or what call 12 replaced, after you approve |
 | `/log`, `/log 12` | shows the last tool calls, or one in full |
 | `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
+| `/plans`, `/plans off 3` | shows your reminders and planned requests, or removes one |
 | `/model`, `/model 2` | shows the models you trust, or switches |
 | `/tools`, `/tools read_file ask` | shows what each tool may do, or makes one stricter |
 | `/export` | writes your records to a folder on the computer |
@@ -76,9 +77,9 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Promise.** The log, the record of requests and the old versions of files that Doudou replaced are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
 
-**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`, `tests/test_undo.py`.
+**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Only your plans are still there. Tests: `tests/test_records.py`, `tests/test_undo.py`.
 
-**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. After it, `/undo` has nothing to put back. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram. For a web search that ended early, the log gives the reason, not the half answer.
+**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports, your tool settings and your plans. The plans are in `data/plans.json`, and `/plans off 3` removes one. After `/delete`, `/undo` has nothing to put back. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram. For a web search that ended early, the log gives the reason, not the half answer.
 
 ### Privacy
 
@@ -86,7 +87,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. After a web search, find its request with `/sent`: it holds the question and the date, and nothing else from your files or your conversation. Tests: `tests/test_choices.py`, `tests/test_search.py`.
 
-**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
+**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. A request that you planned goes to the model you have chosen by the time it starts. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
 
 ### Transparency
 
@@ -98,7 +99,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 ### User control
 
-**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. A web search whose question holds a web address always waits too. What runs after a tap is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
+**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. A web search whose question holds a web address always waits too, and so does planning a request for a set time. What runs after a tap is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question; for a planned request, the time, the repeat and the text), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
 
 Before an approved change replaces a text file, Doudou keeps the old version. `/undo` puts it back. That is a file change like any other: you see on a card what would change, and nothing happens until you tap Approve. You can undo an undo too.
 
@@ -110,14 +111,15 @@ You also set each tool in `config.toml`:
 | write a file | `ask`, `off` | `ask` |
 | run a command | `ask`, `off` | `ask` |
 | search the web, with a Claude model | `log`, `ask`, `off` | `log`: searches without asking, and is logged; a question with a web address in it still asks |
+| plan a reminder or a request for a set time | `log`, `ask`, `off` | `log`: sets a reminder without asking, and is logged; a request still asks |
 
-The defaults are those in `config.example.toml`. If your `config.toml` has no line for web search, every search asks.
+The defaults are those in `config.example.toml`. If your `config.toml` has no line for web search or for plans, each one asks.
 
 The phone can make a tool stricter, never looser. To loosen one you have to be logged in to the machine that Doudou runs on: edit `config.toml`, delete `data/phone.json` and restart.
 
-**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Let it change a file, send `/undo`, and tap Approve: the old text is back. Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_search.py`, `tests/test_undo.py`.
+**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Let it change a file, send `/undo`, and tap Approve: the old text is back. Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_search.py`, `tests/test_undo.py`, `tests/test_plans.py`.
 
-**Limit.** Reads do not ask by default, and what is read goes to the model you chose. A plain search does not ask by default either, and its question goes to Anthropic. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. What a command did cannot be undone with `/undo`, and its card says so. Read the card before you tap.
+**Limit.** Reads do not ask by default, and what is read goes to the model you chose. A plain search does not ask by default either, and its question goes to Anthropic. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above and your plans. What a command did cannot be undone with `/undo`, and its card says so. Read the card before you tap.
 
 ## Web search
 
@@ -132,6 +134,22 @@ A question with a web address in it always asks, because an address can carry yo
 - Text planted in a file or on a page can try to get the content of your files into the next question. With `log`, the words of a plain question go to Anthropic, and from there to the search engine, before you see them. Set `ask` if you do not want that. When a card asks, read the whole question. What you approve can also reach the server of a page.
 - A planted text can also try to put file content into a link in a reply. No card asks about that, so look at the address before you tap it.
 
+## Reminders and a morning report
+
+Say it in the chat: "Remind me tomorrow at three to call the bank." The phone shows at once what was set and for when. At that time the bot sends you the text. No model runs for that.
+
+You can also plan a request: "Every weekday at 8:00, read today.md and tell me what is open and what else I planned for today." Setting one always asks. The card shows the time, the repeat and the whole text. At that time the text goes to the model you have chosen by then, as if you had sent it, in a new conversation. Doudou adds what else is planned for that day. One tap can start a request many times, but each file change and command in it still waits for its own tap, and no answer means no.
+
+A plan runs once, daily, from Monday to Friday, or weekly. `/plans` lists them and `/plans off 3` removes one. `/tools plan off` stops new ones, and nothing that is planned runs while it is off. Set your `timezone` in `config.toml`. Without it, all times are in UTC.
+
+- The computer has to be on and awake. A plan that was missed comes once when Doudou is back, with the time it was due. A daily one that was missed five times also comes once.
+- If Doudou stops in the moment in which it sends a plan, that one time can be lost. It does not come twice.
+- A request costs what a message costs, each time. It waits while another task runs.
+- To know the time, the model gets the date, the time and the name of your time zone with each message.
+- A planned request goes to the model you have chosen by then, also when a local model wrote it. If that is a cloud model, it also gets the texts of your other plans for the day, but not those that a local model set.
+- Text planted in a file or on a page can talk the model into a misleading reminder. So a reminder names the model that set it, and its text is marked as a quote.
+- There can be 50 plans at most.
+
 ## Who sees what
 
 | | Telegram | A cloud model's provider | Your machine |
@@ -140,6 +158,7 @@ A question with a web address in it always asks, because an address can carry yo
 | File contents | when a card, a reply, `/log` or `/sent` shows them | when the agent reads the file | yes |
 | Commands and file changes | yes, on the card | yes, the model wrote them | yes |
 | Command output | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
+| Reminders and planned requests | yes | yes, the model wrote them | yes |
 | The question for a web search | when a card, `/log` or `/sent` shows it | yes | yes |
 | The answer to a web search | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
 | The log, the record of requests and the old versions of files | what `/log`, `/sent` and the card of an `/undo` show | no | yes |
@@ -159,7 +178,7 @@ phone, Telegram
       |
       v
 +-- your machine ---------------------------------------------+
-|  daemon: secrets, records, approvals                        | ---> the model you chose
+|  daemon: secrets, records, approvals, plans                 | ---> the model you chose
 |      |  passes on reads, approved changes and commands      |      (Claude, or Ollama here)
 |      v                                                      |
 |  runner: the workspace folder; no secrets, and no network   |
@@ -194,7 +213,7 @@ You need macOS or Linux, a Telegram account, and either a [Claude API key](https
    mkdir -p workspace run data
    ```
 
-3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models in `config.toml`, and set `allowed_user_id = 1` for now.
+3. Put the token, and the API key if you use Claude, in `secrets.env`. List your models and set your time zone in `config.toml`, and set `allowed_user_id = 1` for now.
 4. Start it, in one of the ways below.
 5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
@@ -248,9 +267,9 @@ They run the real daemon and a real runner between a fake Telegram and fake mode
 
 ## Limits
 
-- One owner, one task at a time, text messages. No voice or schedules, and no web search with a local model.
-- The conversation is kept in memory. A restart begins a new one, and so does `/start`.
-- Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files or from a plain search, unless you set `read_file` and `web_search` to `ask`.
+- One owner, one task at a time, text messages. No voice, and no web search with a local model.
+- The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request.
+- Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files, from a plain search or from setting a reminder, unless you set `read_file`, `web_search` and `plan` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
 - Small local models make mistakes. Asked to change one line, `qwen3.5:4b` sometimes wanted to replace the whole file with that line. It is now told to keep the rest, and did so in the tries since then. The card shows what a change would remove, so read it.
 - A command is stopped after two minutes.
