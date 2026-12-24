@@ -1,4 +1,4 @@
-# Both containers run as your own user id, so that they can open files with mode 600.
+# All containers run as your own user id, so that they can open files with mode 600.
 # Before the first start: echo "DOUDOU_UID=$(id -u)" > .env
 
 services:
@@ -10,8 +10,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
-    depends_on: [runner]
-    extra_hosts: ["host.docker.internal:host-gateway"]  # so that it can reach Ollama on this computer
+    depends_on: [runner, gateway]
+    networks: [inside]
+    environment: {https_proxy: "http://gateway:3128"}  # in capitals, a proxy in Docker's own settings would win
     volumes:
       - ./config.toml:/doudou/config.toml:ro
       - ./secrets.env:/doudou/secrets.env:ro
@@ -33,6 +34,27 @@ services:
     volumes:
       - ./workspace:/workspace
       - socket:/run/doudou
+
+  gateway:  # the daemon's one way out, and only to the addresses in this list; has no secrets and no files
+    build: {context: ., target: gateway}
+    command: ["0.0.0.0:3128", "api.telegram.org:443", "api.anthropic.com:443", "11434=host.docker.internal:11434"]
+    user: "${DOUDOU_UID}:${DOUDOU_UID}"
+    networks:
+      inside: {aliases: [host.docker.internal]}  # the daemon asks for Ollama under this name, and gets the gateway
+      default:
+    extra_hosts: ["host.docker.internal:host-gateway"]  # for the gateway itself, it is this computer
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 1g
+
+networks:
+  inside:  # leads to no other network, and with "isolated" not to the services of this computer either
+    internal: true
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
 
 volumes:
   socket:  # in memory, and open to that one user id

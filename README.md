@@ -81,11 +81,11 @@ Each one has tests behind it, and a way to check it by hand.
 
 ### Privacy
 
-**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model.
+**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model. In Docker, the daemon can connect only to Telegram, the Claude API and Ollama on this computer.
 
-**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. Tests: `tests/test_choices.py`.
+**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. In Docker, run `docker compose exec daemon python -c 'from urllib.request import urlopen; urlopen("https://example.com")'`: it ends with `403 Forbidden`, and `docker compose logs gateway` names the host. Tests: `tests/test_choices.py`, `tests/test_gateway.py`, `tests/check_containers.sh`.
 
-**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
+**Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote. Without Docker, the daemon can connect to any host. With Docker, a bad package in the daemon could still send data out through Telegram, the Claude API or Ollama, which can connect to other hosts to fetch a model.
 
 ### Transparency
 
@@ -144,6 +144,8 @@ phone, Telegram
 +-------------------------------------------------------------+
 ```
 
+In Docker there is a third container, the gateway. The daemon has no other way out, and the gateway connects it only to the addresses listed in `compose.yaml`. It has no secrets. It cannot read what goes to Telegram and Claude, because the daemon encrypts that for them. What goes to Ollama it could read.
+
 The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop) and `runner.py` (what touches your files).
 
 ## Where to run it
@@ -158,7 +160,7 @@ v1 ran on a rented server, and v2 can too. You still choose the model, approve e
 
 ## Quick start
 
-You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need [Docker with Compose](https://docs.docker.com/engine/install/), or Python 3.11 or newer to run without it.
+You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need [Docker with Compose](https://docs.docker.com/engine/install/) (Docker 28 or newer), or Python 3.11 or newer to run without it.
 
 1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with v1, send `/revoke` instead and take the new token. Do not reuse the old one: the v1 agent could read it.
 2. Get the code and make your settings:
@@ -175,7 +177,7 @@ You need macOS or Linux, a Telegram account, and either a [Claude API key](https
 4. Start it, in one of the ways below.
 5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
-**With Docker** (recommended). The runner gets no network, no secrets and no view of the log.
+**With Docker** (recommended). The runner gets no network, no secrets and no view of the log. The daemon reaches Telegram, the Claude API and Ollama on this computer, and nothing else.
 
 ```bash
 echo "DOUDOU_UID=$(id -u)" > .env
@@ -212,7 +214,7 @@ python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requiremen
 
 Run like this, an approved command runs as you, with your network. It can read and change any file you can, including `secrets.env`, `config.toml`, the log and the tool settings. The card is then the one thing in between.
 
-**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. In Docker, also set `ollama_url = "http://host.docker.internal:11434"`. On Linux, Ollama then has to listen on Docker's own address, usually `OLLAMA_HOST=172.17.0.1` ([where to set it](https://docs.ollama.com/faq)). Do not use `0.0.0.0` on a rented server: that can open Ollama to the internet. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
+**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. In Docker, also set `ollama_url = "http://host.docker.internal:11434"`. For another port, also change both numbers at the end of the gateway's `command` in `compose.yaml`. On Linux, Ollama then has to listen on Docker's own address, usually `OLLAMA_HOST=172.17.0.1` ([where to set it](https://docs.ollama.com/faq)). Do not use `0.0.0.0` on a rented server: that can open Ollama to the internet. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
 
 ## Tests
 

@@ -11,3 +11,7 @@ ENTRYPOINT ["python", "-m", "doudou.daemon", "/doudou/config.toml"]
 FROM base AS runner
 COPY doudou/runner.py /runner.py
 ENTRYPOINT ["python", "-I", "/runner.py", "/workspace", "/run/doudou/runner.sock"]
+
+FROM base AS gateway
+COPY doudou/gateway.py /gateway.py
+ENTRYPOINT ["python", "-I", "/gateway.py"]
