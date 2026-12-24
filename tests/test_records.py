@@ -290,6 +290,22 @@ def test_an_export_during_a_task_has_the_request_of_each_reply(tmp_path, monkeyp
     assert replies
 
 
+def test_an_export_that_breaks_off_leaves_nothing(tmp_path, monkeypatch):
+    """The phone does not name its folder, and /delete does not touch exports."""
+    store = Store(tmp_path / "data")
+    store.received(store.sent("claude-test", "", {"messages": []}), {"content": [], "stop_reason": "end_turn"})
+    dump = json.dump
+
+    def full_disk(rows, file, **options):
+        dump(rows, file, **options)
+        if "body" in rows[0]:  # the second table
+            raise OSError("disk full")
+    monkeypatch.setattr(json, "dump", full_disk)
+    with pytest.raises(OSError, match="disk full"):
+        store.export("a")
+    assert not list((store.folder / "exports").iterdir())
+
+
 def files_with(rig, part):
     return [path for path in rig.home.rglob("*") if path.is_file() and not path.is_relative_to(rig.workspace)
             and part in path.read_bytes()]

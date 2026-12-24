@@ -2,6 +2,7 @@
 Before an approved write there is one more, with what it replaces. A reply gets its row when all of it has arrived."""
 import json
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -121,11 +122,15 @@ class Store:
         """Write all tables to a new folder with this name as JSON. Return the folder."""
         folder = self.folder / "exports" / name
         folder.mkdir(mode=0o700, parents=True)
-        for table in ("replies", "sent", "replaced", "calls"):  # a task can go on meanwhile: a reply needs its request
-            rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]
-            private = os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with open(private, "w", encoding="utf-8") as file:
-                json.dump(rows, file, indent=1, ensure_ascii=False)  # so that the owner can read it in any language
+        try:  # a task can go on meanwhile, and a reply needs its request, so the replies come first
+            for table in ("replies", "sent", "replaced", "calls"):
+                rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]
+                private = os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with open(private, "w", encoding="utf-8") as file:
+                    json.dump(rows, file, indent=1, ensure_ascii=False)  # readable for the owner in any language
+        except Exception:  # /delete keeps exports, so half of one must not stay behind without a word
+            shutil.rmtree(folder)
+            raise
         return folder
 
     def clear(self):
