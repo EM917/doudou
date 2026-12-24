@@ -24,6 +24,7 @@ def talk(rig):
     rig.telegram.message("more")
     rig.model.wait_for_requests(3)
     rig.idle()
+    wait_until(lambda: sum(item.get("text") == "claude-test:\nok" for item in rig.telegram.sent) == 2)
 
 
 def test_sent_is_what_the_model_server_got(make_rig):
