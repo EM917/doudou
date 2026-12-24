@@ -152,7 +152,7 @@ def test_it_says_why_a_call_cannot_be_undone(rig):
     card = rig.card()
     assert "\nTool: run_command\nA command cannot be undone.\nModel: " in card["shown"]
     rig.telegram.message("/undo")
-    rig.said("A task is still running")
+    rig.said("A card is waiting for your Approve or Deny, so this was not read.")
     rig.telegram.tap(card["approve"])
     assert "/undo" not in rig.said("#1 approved")["text"]
     rig.idle()

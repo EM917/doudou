@@ -203,7 +203,7 @@ def test_delete_waits_for_the_task_to_end(rig):
     rig.telegram.tap(card["approve"])
     rig.said("Still working. Nothing was deleted.")
     rig.telegram.message("/delete")
-    rig.said("A task is still running")
+    rig.said("A card is waiting for your Approve or Deny, so this was not read.")
     assert len(rig.rows()) == 1
 
 

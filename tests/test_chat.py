@@ -139,10 +139,17 @@ def test_stop_does_not_wait_for_a_model_server_that_hangs(rig):
 def test_a_message_during_a_task_does_not_start_another(rig):
     rig.model.will(tool("run_command", command="true"))
     rig.telegram.message("go")
-    rig.card()
+    card, rest = rig.card(), ", so this was not read. Send it again later, or cancel the task with /stop."
     rig.telegram.message("and this")
-    rig.said("A task is still running, so this was not read. Send it again later, or cancel the task with /stop.")
-    assert len(rig.model.requests) == 1
+    rig.said("A card is waiting for your Approve or Deny" + rest)
+    release = threading.Event()
+    rig.model.replies.append(lambda handler: release.wait(30))
+    rig.telegram.tap(card["approve"])
+    rig.model.wait_for_requests(2)
+    rig.telegram.message("and this")
+    rig.said("A task is still running" + rest)
+    release.set()
+    assert len(rig.model.requests) == 2
 
 
 def test_an_update_that_telegram_repeats_is_handled_once(rig, monkeypatch):

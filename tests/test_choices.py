@@ -77,7 +77,7 @@ def test_no_switch_while_a_task_runs(make_rig):
     rig.telegram.message("go")
     card = rig.card()
     rig.telegram.message("/model 2")
-    rig.said("A task is still running")
+    rig.said("A card is waiting for your Approve or Deny, so this was not read.")
     rig.telegram.tap(card["approve"])
     rig.said("ok")
     assert (len(rig.model.requests), len(rig.ollama.requests)) == (2, 0)

@@ -182,8 +182,8 @@ class Daemon:
             folder = self.store.export(f"{self.plans.now():%Y-%m-%d-%H%M%S}")
             self.phone.tell(f"Written on the computer, and not sent here:\n{folder}")
         elif self.busy():
-            self.phone.tell("A task is still running, so this was not read. Send it again later, or cancel the task "
-                            "with /stop.")
+            state = ("A card is waiting for your Approve or Deny" if self.gate.pending else "A task is still running")
+            self.phone.tell(f"{state}, so this was not read. Send it again later, or cancel the task with /stop.")
         elif name == "/model":
             self.switch_model(rest)
         elif name == "/delete":
