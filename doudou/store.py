@@ -100,9 +100,9 @@ class Store:
         rows = self._run(f"SELECT * FROM {table} WHERE id = ?", (number,))[1]
         return rows[0] if rows else None
 
-    def export(self):
-        """Write all tables to a new folder as JSON. Return the folder."""
-        folder = self.folder / "exports" / time.strftime("%Y-%m-%d-%H%M%S")
+    def export(self, name):
+        """Write all tables to a new folder with this name as JSON. Return the folder."""
+        folder = self.folder / "exports" / name
         folder.mkdir(mode=0o700, parents=True)
         for table in ("calls", "sent", "replaced"):
             rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]

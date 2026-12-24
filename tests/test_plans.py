@@ -136,6 +136,26 @@ def test_a_search_gets_the_owners_date(make_rig, clock):
     assert rig.model.requests[1]["system"].endswith("Today is 2026-12-23.")
 
 
+def test_the_records_show_the_owners_time_too(rig):
+    rig.model.will(tool("read_file", path="a"))
+    rig.telegram.message("go")
+    rig.said("claude-test:\nok")
+    rig.idle()
+
+    def on_the_clock(seconds):
+        return f"{datetime.fromtimestamp(seconds, ZoneInfo('America/Los_Angeles')):%Y-%m-%d %H:%M:%S %Z}"
+    call, sent = rig.rows()[0], rig.rows("sent")[0]
+    for words, line in (("/log", f"#1 {on_the_clock(call['asked'])} read_file"),
+                        ("/log 1", f"Finished: {on_the_clock(call['finished'])}\n"),
+                        ("/sent", f"#1 {on_the_clock(sent['at'])} to claude-test"),
+                        ("/sent 1", f"#1 {on_the_clock(sent['at'])}\nTo claude-test")):
+        start = len(rig.telegram.sent)
+        rig.telegram.message(words)
+        rig.telegram.wait(lambda item: line in (item["document"] or item.get("text", "")), start)
+    rig.telegram.message("/export")
+    rig.said("/exports/2026-12-23-140500")
+
+
 @pytest.fixture
 def alone(tmp_path, clock):
     """The plans without a daemon around them."""
@@ -495,7 +515,7 @@ def test_a_damaged_file_of_plans_stops_the_start(make_rig, damage):
     assert done.returncode == 1 and "plans.json is damaged" in done.stderr and "Traceback" not in done.stderr
 
 
-@pytest.mark.parametrize("name", ["plans.json", "phone.json"])
+@pytest.mark.parametrize("name", ["plans.json", "phone.json", "model.json"])
 def test_a_file_that_this_user_cannot_open_stops_the_start(make_rig, name):
     rig = make_rig()
     (rig.home / "data").mkdir()
@@ -584,3 +604,29 @@ def test_the_chosen_model_runs_it_and_gets_no_text_from_a_local_conversation(mak
     rig.ollama.wait_for_requests(count + 1)  # the other way round there is nothing to keep back
     assert '\n- 2026-12-25 15:00, message: "buy bread"]' in rig.ollama.requests[-1]["messages"][0]["content"]
     assert len(rig.model.requests) == 5
+
+
+@pytest.mark.parametrize("old_file", [False, True])
+def test_who_loosens_a_tool_does_not_send_a_plan_to_another_model(make_rig, clock, old_file):
+    """To loosen a tool, the owner deletes phone.json. The model was in there once, and an old file still has it."""
+    rig = make_rig(models=("claude-test", "ollama/qwen:4b"), settings=SETTINGS)
+    (rig.workspace / "today.md").write_text("CANARY")
+    if old_file:
+        (rig.home / "data").mkdir()
+        (rig.home / "data" / "phone.json").write_text('{"model": "ollama/qwen:4b", "tools": {"web_search": "ask"}}')
+        rig.start_daemon()
+    else:
+        rig.start_daemon()
+        rig.telegram.message("/model 2")
+        rig.said("New conversation.")
+        rig.telegram.message("/tools web_search ask")
+        rig.said("web_search: ask")
+    put(rig, "Read today.md", "2026-12-24 08:00", "weekdays", "request")
+    assert json.loads((rig.home / "data" / "phone.json").read_text()) == {"tools": {"web_search": "ask"}}
+    (rig.home / "data" / "phone.json").unlink()
+    start, count = rig.restart(), len(rig.ollama.requests)
+    rig.ollama.will(tool("read_file", path="today.md"))
+    clock.set("2026-12-24 08:00")
+    rig.said("ollama/qwen:4b:\nok", start)
+    assert rig.ollama.requests[count]["messages"][0]["content"].endswith("\n\nRead today.md")
+    assert rig.ollama.results()[0]["content"] == "CANARY" and not rig.model.requests

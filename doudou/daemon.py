@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+from datetime import datetime
 
 from doudou.agent import Agent, source
 from doudou.choices import Choices
@@ -27,8 +28,8 @@ from doudou.store import Store
 
 HELP = """New conversation. Send me a message to start.
 
-File changes and commands wait for your Approve, and so do a web search with a web address in it and a request for \
-a set time. /tools shows if reads, other searches and reminders do too. Every tool call is logged.
+File changes and commands wait for your Approve, and so do a web search that seems to hold a web address and a request \
+for a set time. /tools shows if reads, other searches and reminders do too. Every tool call is logged.
 
 You can say: remind me tomorrow at three to call the bank.
 
@@ -45,7 +46,8 @@ You can say: remind me tomorrow at three to call the bank.
 
 PAUSE = 5  # seconds, after Telegram could not be reached
 WAIT, SHORT_WAIT = 50, 5  # seconds that Telegram may hold a request for updates; the short one while a task runs
-LOOSEN = "On the computer: edit config.toml, delete data/phone.json and restart the daemon."
+LOOSEN = ("On the computer: edit config.toml, delete data/phone.json and restart the daemon. That drops all limits set "
+          "on the phone. The model stays.")
 
 
 class Daemon:
@@ -177,7 +179,8 @@ class Daemon:
             self.phone.tell(f"{self.where()}\n\n{models}\n\n/model and a number switches, and starts a new "
                             "conversation. To add a model, edit config.toml on the computer.")
         elif name == "/export":
-            self.phone.tell(f"Written on the computer, and not sent here:\n{self.store.export()}")
+            folder = self.store.export(f"{self.plans.now():%Y-%m-%d-%H%M%S}")
+            self.phone.tell(f"Written on the computer, and not sent here:\n{folder}")
         elif self.busy():
             self.phone.tell("A task is still running, so this was not read. Send it again later, or cancel the task "
                             "with /stop.")
@@ -295,17 +298,20 @@ class Daemon:
             report(error)
             self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.")
 
+    def clock(self, seconds):
+        return f"{datetime.fromtimestamp(seconds, self.plans.zone):%Y-%m-%d %H:%M:%S %Z}" if seconds else "-"
+
     def show_log(self, number):
         if not number:
-            lines = [f"#{row['id']} {clock(row['asked'])} {brief(row['tool'])}: {outcome(row)}\n  {brief(row['args'])}"
-                     for row in reversed(self.store.recent("calls"))]
+            lines = [f"#{row['id']} {self.clock(row['asked'])} {brief(row['tool'])}: {outcome(row)}\n"
+                     f"  {brief(row['args'])}" for row in reversed(self.store.recent("calls"))]
             self.phone.tell("Last tool calls. /log and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("calls", int(number)):
             self.phone.tell(f"#{row['id']} {outcome(row)}\nTool: {visible(brief(row['tool']))}\n"
-                            f"{source(row)}\nAsked: {clock(row['asked'])}\n"
-                            f"Decided: {clock(row['decided'])}\nStarted: {clock(row['started'])}\n"
-                            f"Finished: {clock(row['finished'])}\nDigest: {row['digest'] or '-'}",
+                            f"{source(row)}\nAsked: {self.clock(row['asked'])}\n"
+                            f"Decided: {self.clock(row['decided'])}\nStarted: {self.clock(row['started'])}\n"
+                            f"Finished: {self.clock(row['finished'])}\nDigest: {row['digest'] or '-'}",
                             visible(f"arguments:\n{row['args']}\n\nresult:\n{row['result'] or '-'}"))
         else:
             self.phone.tell(f"There is no call {number}.")
@@ -315,13 +321,13 @@ class Daemon:
             lines = []
             for row in reversed(self.store.recent("sent")):
                 new = json.loads(row["body"])["messages"]
-                lines.append(f"#{row['id']} {clock(row['at'])} to {row['model']} at {row['host']}: "
+                lines.append(f"#{row['id']} {self.clock(row['at'])} to {row['model']} at {row['host']}: "
                              f"{row['earlier'] + len(new)} messages\n  {brief(gist(new))}")
             self.phone.tell("Last requests to a model. /sent and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("sent", int(number)):
             body = json.dumps(self.store.request(int(number)), ensure_ascii=False, indent=1)
-            self.phone.tell(f"#{row['id']} {clock(row['at'])}\nTo {row['model']} at {row['host']}", visible(body))
+            self.phone.tell(f"#{row['id']} {self.clock(row['at'])}\nTo {row['model']} at {row['host']}", visible(body))
         else:
             self.phone.tell(f"There is no request {number}.")
 
@@ -331,10 +337,6 @@ def report(error):
     to erase what was printed."""
     traceback.print_tb(error.__traceback__)
     print(f"daemon: {type(error).__name__}", file=sys.stderr, flush=True)
-
-
-def clock(seconds):
-    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(seconds)) if seconds else "-"
 
 
 # What Doudou puts on top of the owner's words: the time, and sometimes a note. A question to look up has neither.

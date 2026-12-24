@@ -95,12 +95,28 @@ def test_the_chosen_model_is_kept_over_a_restart(make_rig):
 
 
 def test_a_chosen_model_that_left_the_config_is_not_used(make_rig):
+    rig = make_rig(models=("claude-test", "claude-other"))
+    rig.start_daemon()
+    rig.telegram.message("/model 2")
+    rig.said("New conversation.")
+    rig.config_file.write_text(rig.config_file.read_text().replace(', "claude-other"', ""))
+    rig.said("Model: claude-test", rig.restart())
+
+
+def test_a_cloud_model_does_not_take_the_place_of_a_chosen_local_one(make_rig):
+    """It would get the next planned request, and with that the files, before the owner could say no."""
     rig = make_rig(**BOTH)
     rig.start_daemon()
     rig.telegram.message("/model 2")
     rig.said("New conversation.")
-    rig.config_file.write_text(rig.config_file.read_text().replace(', "ollama/qwen:4b"', ""))
-    rig.said("Model: claude-test", rig.restart())
+    settings = rig.config_file.read_text()
+    for models in ('"claude-test"', '"claude-test", "ollama/qwen:9b"'):
+        rig.config_file.write_text(settings.replace('"claude-test", "ollama/qwen:4b"', models))
+        with pytest.raises(config.ConfigError, match="You used ollama/qwen:4b, and it is not in config.toml any more."):
+            rig.restart()
+    rig.config_file.write_text(settings.replace('"claude-test", "ollama/qwen:4b"', '"ollama/qwen:9b", "claude-test"'))
+    (rig.home / "data" / "model.json").unlink()
+    rig.said("Model: ollama/qwen:9b", rig.restart())
 
 
 # local_only
@@ -332,6 +348,9 @@ def test_neither_a_restart_nor_delete_loosens_a_tool_but_the_computer_can(rig):
     assert rig.daemon.choices.level("read_file") == "off"
     rig.restart()
     assert rig.daemon.choices.level("read_file") == "off"
+    rig.telegram.message("/tools")
+    rig.said("To loosen one:\nOn the computer: edit config.toml, delete data/phone.json and restart the daemon. "
+             "That drops all limits set on the phone. The model stays.")
     (rig.home / "data" / "phone.json").unlink()
     rig.restart()
     assert rig.daemon.choices.level("read_file") == "log"
@@ -347,8 +366,10 @@ def test_a_choice_that_cannot_be_saved_is_not_made(make_rig, command, kept):
     rig.telegram.message(command)
     rig.said("Internal error (PermissionError). Your last message was not handled.")
     (rig.home / "data").chmod(0o700)
+    start = len(rig.telegram.sent)
+    rig.telegram.message("/start")  # a new conversation takes the chosen model, as a planned request does
     rig.telegram.message(command.split()[0])
-    rig.said(kept)
+    rig.said(kept, start)
 
 
 def test_the_stricter_of_phone_and_config_counts(rig):
@@ -360,14 +381,64 @@ def test_the_stricter_of_phone_and_config_counts(rig):
     assert rig.daemon.choices.level("read_file") == "off"
 
 
-@pytest.mark.parametrize("damage", ["", "{}", "[]", '{"model": "claude-test", "tools": {"run_command": "log"}}',
-                                    '{"model": "claude-test", "tools": {"x": "ask"}}'])
-def test_a_damaged_choice_file_stops_the_start(make_rig, damage):
-    rig = make_rig()
+@pytest.mark.parametrize("damage", ["", "{}", "[]", "5", '["model"]', '"model"', '{"tools": {"run_command": "log"}}',
+                                    '{"tools": {"x": "ask"}}'])
+@pytest.mark.parametrize("chosen", ["claude-test", "ollama/qwen:4b"])
+def test_damaged_limits_stop_the_start_and_the_error_names_the_model_to_come(make_rig, damage, chosen):
+    """An old file can have held the model too. Then a start without it can mean another one."""
+    rig = make_rig(**BOTH)
     (rig.home / "data").mkdir()
     (rig.home / "data" / "phone.json").write_text(damage)
+    if chosen != "claude-test":
+        (rig.home / "data" / "model.json").write_text(json.dumps({"model": chosen}))
     done = start_with(rig)
     assert done.returncode == 1 and "phone.json is damaged" in done.stderr and "Traceback" not in done.stderr
+    assert f"all limits set on the phone are gone, and the model is {chosen}." in done.stderr
+    (rig.home / "data" / "phone.json").unlink()
+    rig.start_daemon()
+    rig.said(f"Model: {chosen}\n")
+
+
+def test_a_model_beside_damaged_limits_is_kept(make_rig):
+    rig = make_rig(**BOTH)
+    (rig.home / "data").mkdir()
+    (rig.home / "data" / "phone.json").write_text('{"model": "ollama/qwen:4b", "tools": {"run_command": "log"}}')
+    for _ in range(2):
+        assert "and the model is ollama/qwen:4b." in start_with(rig).stderr
+    (rig.home / "data" / "phone.json").unlink()
+    rig.start_daemon()
+    rig.said("Model: ollama/qwen:4b\n")
+
+
+def test_a_crash_while_the_model_moves_to_its_own_file_loses_nothing(tmp_path, monkeypatch):
+    here = config.Config(tmp_path, 7, list(BOTH["models"]), 5, "t", "k")
+    here.data.mkdir()
+    (here.data / "phone.json").write_text('{"model": "ollama/qwen:4b", "tools": {"web_search": "ask"}}')
+    (here.data / "model.json").write_text('{"model": "claude-test"}')  # older, if an old version ran again in between
+    real, written = choices.replace_file, []
+
+    def crash_at_the_second(path, value):
+        if written:
+            raise RuntimeError
+        written.append(path)
+        real(path, value)
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(choices, "replace_file", crash_at_the_second)
+        choices.Choices(here)
+    for _ in range(2):
+        again = choices.Choices(here)
+        assert (again.model, again.tools) == ("ollama/qwen:4b", {"web_search": "ask"})
+
+
+@pytest.mark.parametrize("damage", ["", "{}", "[]", '{"model": 2}', '{"model": null}'])
+def test_a_damaged_model_file_stops_the_start(make_rig, damage):
+    rig = make_rig(**BOTH)
+    (rig.home / "data").mkdir()
+    (rig.home / "data" / "model.json").write_text(damage)
+    done = start_with(rig)
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    assert ("model.json is damaged. If you delete it, the model is the first in config.toml again: claude-test."
+            in done.stderr)
 
 
 def test_what_is_saved_is_on_the_disk_before_the_phone_says_so(tmp_path, monkeypatch):
