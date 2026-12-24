@@ -20,6 +20,10 @@ class Store:
     def __init__(self, folder):
         self.folder, self.path = folder, folder / "log.db"
         folder.mkdir(exist_ok=True)
+        for _ in range(30):  # Docker on a Mac can show the folder as owned by root for a second after each start
+            if folder.stat().st_uid == os.getuid():
+                break
+            time.sleep(0.1)
         folder.chmod(0o700)  # for this user alone
         self._create()
 
