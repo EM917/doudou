@@ -42,7 +42,8 @@ def problem_with(name, args, tools):
 
 
 def call_runner(path, payload, cancel):
-    """Send one request to the runner and wait. Setting `cancel` hangs up, and the runner then kills the command."""
+    """Send one request to the runner and wait. Setting `cancel` hangs up, and the runner then kills the command.
+    `ok` is None if the call may have happened, in part or in full."""
     if cancel.is_set():
         return {"ok": False, "text": "Stopped by the owner. Nothing ran."}
     with socket.socket(socket.AF_UNIX) as runner:
@@ -56,7 +57,7 @@ def call_runner(path, payload, cancel):
             reply = bytearray()
             while not reply.endswith(b"\n"):
                 if cancel.is_set():
-                    return {"ok": False, "text": "Stopped by the owner while it ran. Part of it may have happened."}
+                    return {"ok": None, "text": "Stopped by the owner while it ran. Part of it may have happened."}
                 try:
                     chunk = runner.recv(65536)
                 except TimeoutError:
@@ -65,5 +66,5 @@ def call_runner(path, payload, cancel):
                     raise ConnectionError
                 reply += chunk
         except OSError:
-            return {"ok": False, "text": "The runner went away. Part of the call may have happened."}
+            return {"ok": None, "text": "The runner went away. Part of the call may have happened."}
     return json.loads(reply)

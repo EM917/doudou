@@ -91,9 +91,10 @@ def test_export_reads_back_and_does_not_go_through_telegram(rig):
     folder, = (rig.home / "data" / "exports").iterdir()
     assert json.loads((folder / "calls.json").read_text()) == rig.rows()
     assert json.loads((folder / "sent.json").read_text()) == rig.rows("sent")
+    assert json.loads((folder / "replaced.json").read_text()) == rig.rows("replaced") == []
     assert len(rig.rows()) == 1 and len(rig.rows("sent")) == 3
     assert "CANARY-file" in (folder / "sent.json").read_text()
-    assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700, 0o600, 0o600]
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700] + [0o600] * 3
     message, = rig.telegram.sent[before:]
     assert message["method"] == "sendMessage" and str(folder) in message["text"] and "CANARY" not in str(message)
 

@@ -15,7 +15,7 @@ import threading
 import time
 import traceback
 
-from doudou.agent import Agent
+from doudou.agent import Agent, source
 from doudou.choices import Choices
 from doudou.config import LEVELS, ConfigError, load
 from doudou.gate import Gate
@@ -27,6 +27,7 @@ HELP = """New conversation. Send me a message to start.
 File changes and commands wait for your Approve, and so does a web search with a web address in it. /tools shows if \
 reads and other searches do too. Every tool call is logged.
 
+/undo puts back what the last file change replaced, /undo 12 what call 12 replaced
 /log shows the last tool calls, /log 12 shows one in full
 /sent shows the last requests to a model, /sent 12 shows one in full
 /model shows the models you trust, /model 2 switches
@@ -136,20 +137,54 @@ class Daemon:
             self.switch_model(rest)
         elif name == "/delete":
             approval = self.wipe.open(b"delete")
-            self.phone.tell("Erase the log, the record of sent requests and this conversation from the computer?\n"
+            self.phone.tell("Erase the log, the record of sent requests, the old versions for /undo and this "
+                            "conversation from the computer?\n"
                             "This cannot be undone. It does not touch your workspace, your exports or your tool "
                             "settings, nor the copies that Telegram and a cloud model's provider hold.",
                             buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
+        elif name == "/undo":
+            self.undo(rest.lstrip("#"))
         elif name == "/start":
             self.agent.start_over()
             self.phone.tell(HELP)
         elif not name or name.startswith("/"):
             self.phone.tell("I can read text messages and these commands: "
-                            "/start /log /sent /model /tools /stop /export /delete")
+                            "/start /undo /log /sent /model /tools /stop /export /delete")
         else:
-            self.cancel = threading.Event()
-            self.task = threading.Thread(target=self.work, args=(text, self.cancel), daemon=True)
-            self.task.start()
+            self.begin(self.agent.run, text)
+
+    def begin(self, job, what):
+        self.cancel = threading.Event()
+        self.task = threading.Thread(target=self.work, args=(job, what, self.cancel), daemon=True)
+        self.task.start()
+
+    def undo(self, number):
+        if number and not number.isdecimal():
+            return self.phone.tell("Write it like this: /undo 12")
+        old = self.store.old_version(int(number) if number else None)
+        if not old:
+            self.phone.tell(self.why_no_undo(number))
+        elif self.choices.level("write_file") == "off":
+            self.phone.tell(f"write_file is off, so nothing can be put back. {LOOSEN}")
+        else:
+            self.begin(self.agent.undo, old)
+
+    def why_no_undo(self, number):
+        if not number:
+            return "There is no file change to undo. /delete erases the old versions too."
+        row = self.store.get("calls", int(number))
+        if not row:
+            return f"There is no call {number}. /delete erases the calls and the old versions."
+        if row["tool"] != "write_file":
+            return f"#{row['id']} was not a call of write_file. Nothing else can be undone."
+        if row["started"] is None or row["ok"] == 0:
+            return f"#{row['id']} changed no file, so there is nothing to undo. /log {row['id']} says why."
+        kept = self.store.get("replaced", row["id"])
+        if not kept:
+            return f"#{row['id']} ran before Doudou kept old versions."
+        if kept["sha256"] is None:
+            return f"#{row['id']} made a new file, so there is no old version."
+        return f"#{row['id']} replaced a file that was not text. Its old version was not kept."
 
     def switch_model(self, number):
         names = list(self.agent.models)
@@ -181,9 +216,9 @@ class Daemon:
         self.agent.start_over()
         return "Erased. This is a new conversation."
 
-    def work(self, text, cancel):
+    def work(self, job, what, cancel):
         try:
-            self.agent.run(text, cancel)
+            job(what, cancel)
         except Exception as error:  # report it and stay up; the gate has already denied what was pending
             report(error)
             self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.")
@@ -196,7 +231,7 @@ class Daemon:
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("calls", int(number)):
             self.phone.tell(f"#{row['id']} {outcome(row)}\nTool: {visible(brief(row['tool']))}\n"
-                            f"Model: {row['model']} at {row['host']}\nAsked: {clock(row['asked'])}\n"
+                            f"{source(row)}\nAsked: {clock(row['asked'])}\n"
                             f"Decided: {clock(row['decided'])}\nStarted: {clock(row['started'])}\n"
                             f"Finished: {clock(row['finished'])}\nDigest: {row['digest'] or '-'}",
                             visible(f"arguments:\n{row['args']}\n\nresult:\n{row['result'] or '-'}"))

@@ -1,4 +1,5 @@
-"""The records on this computer: one row per tool call and one per model request, written before anything happens."""
+"""The records on this computer: one row per tool call and one per model request, written before anything happens.
+Before an approved write there is one more, with what it replaces."""
 import json
 import os
 import sqlite3
@@ -11,7 +12,8 @@ CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, asked REAL NOT NULL, m
     started REAL, finished REAL, ok INTEGER, result TEXT);
 CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
     earlier INTEGER NOT NULL, body TEXT NOT NULL);
-"""
+CREATE TABLE IF NOT EXISTS replaced (id INTEGER PRIMARY KEY, path TEXT NOT NULL, sha256 TEXT, content TEXT);
+"""  # replaced: the id is that of the call; without sha256 there was no file, and without content it was not text
 
 
 class Store:
@@ -46,6 +48,18 @@ class Store:
 
     def finish(self, call, ok, result):
         self._run("UPDATE calls SET finished = ?, ok = ?, result = ? WHERE id = ?", (time.time(), ok, result, call))
+
+    def keep(self, call, expect, old):
+        self._run("INSERT INTO replaced (id, path, sha256, content) VALUES (?, ?, ?, ?)",
+                  (call, expect["target"], expect["sha256"], old))
+
+    def old_version(self, call=None):
+        """What this call replaced, or the latest one that replaced a text file. None if there is nothing to put back.
+        A write with an unknown end (`ok` is NULL) counts, because it may have happened."""
+        rows = self._run("SELECT replaced.* FROM replaced JOIN calls USING (id) WHERE sha256 IS NOT NULL AND content "
+                         "IS NOT NULL AND started IS NOT NULL AND ok IS NOT 0 AND id = ifnull(?, id) "
+                         "ORDER BY id DESC LIMIT 1", (call,))[1]
+        return rows[0] if rows else None
 
     def deny_unanswered(self):
         """After a restart nothing is pending any more. Return the ids that were."""
@@ -82,10 +96,10 @@ class Store:
         return rows[0] if rows else None
 
     def export(self):
-        """Write both tables to a new folder as JSON. Return the folder."""
+        """Write all tables to a new folder as JSON. Return the folder."""
         folder = self.folder / "exports" / time.strftime("%Y-%m-%d-%H%M%S")
         folder.mkdir(mode=0o700, parents=True)
-        for table in ("calls", "sent"):
+        for table in ("calls", "sent", "replaced"):
             rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]
             with open(os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
                 json.dump(rows, file, indent=1)

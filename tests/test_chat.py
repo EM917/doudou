@@ -118,6 +118,7 @@ def test_stop_kills_the_running_command(rig):
     wait_until((rig.workspace / "started").exists)
     rig.telegram.message("/stop")
     rig.said("Stopped by the owner while it ran.")
+    assert rig.rows()[0]["ok"] is None  # nobody knows how far it came
     time.sleep(2.5)
     assert not (rig.workspace / "finished").exists()
 

@@ -60,6 +60,7 @@ The `|` marks what is quoted from the call, and a message with the model's own w
 |---|---|
 | `/start` | begins a new conversation |
 | `/stop` | cancels the current task and denies anything pending |
+| `/undo`, `/undo 12` | puts back what the last file change replaced, or what call 12 replaced, after you approve |
 | `/log`, `/log 12` | shows the last tool calls, or one in full |
 | `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
 | `/model`, `/model 2` | shows the models you trust, or switches |
@@ -73,11 +74,11 @@ Each one has tests behind it, and a way to check it by hand.
 
 ### Data ownership
 
-**Promise.** The log and the record of requests are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
+**Promise.** The log, the record of requests and the old versions of files that Doudou replaced are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
 
-**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`.
+**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Tests: `tests/test_records.py`, `tests/test_undo.py`.
 
-**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram. For a web search that ended early, the log gives the reason, not the half answer.
+**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports and your tool settings. After it, `/undo` has nothing to put back. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram. For a web search that ended early, the log gives the reason, not the half answer.
 
 ### Privacy
 
@@ -99,6 +100,8 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. A web search whose question holds a web address always waits too. What runs after a tap is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
 
+Before an approved change replaces a text file, Doudou keeps the old version. `/undo` puts it back. That is a file change like any other: you see on a card what would change, and nothing happens until you tap Approve. You can undo an undo too.
+
 You also set each tool in `config.toml`:
 
 | Tool | Settings | Default |
@@ -112,9 +115,9 @@ The defaults are those in `config.example.toml`. If your `config.toml` has no li
 
 The phone can make a tool stricter, never looser. To loosen one you have to be logged in to the machine that Doudou runs on: edit `config.toml`, delete `data/phone.json` and restart.
 
-**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_search.py`.
+**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Let it change a file, send `/undo`, and tap Approve: the old text is back. Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_search.py`, `tests/test_undo.py`.
 
-**Limit.** Reads do not ask by default, and what is read goes to the model you chose. A plain search does not ask by default either, and its question goes to Anthropic. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. Read the card before you tap.
+**Limit.** Reads do not ask by default, and what is read goes to the model you chose. A plain search does not ask by default either, and its question goes to Anthropic. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. What a command did cannot be undone with `/undo`, and its card says so. Read the card before you tap.
 
 ## Web search
 
@@ -139,7 +142,7 @@ A question with a web address in it always asks, because an address can carry yo
 | Command output | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
 | The question for a web search | when a card, `/log` or `/sent` shows it | yes | yes |
 | The answer to a web search | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
-| The log and the record of requests | what `/log` and `/sent` show | no | yes |
+| The log, the record of requests and the old versions of files | what `/log`, `/sent` and the card of an `/undo` show | no | yes |
 | Bot token | yes, it is their token | no | the daemon; without Docker, also an approved command |
 | API key | no | yes, it is their key | the daemon; without Docker, also an approved command |
 
