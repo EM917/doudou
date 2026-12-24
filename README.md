@@ -83,7 +83,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model. Web search goes through Anthropic, so a conversation with a local model does not have it.
 
-**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. After a web search, find its request with `/sent`: it holds the question you approved and the date, and nothing else from your files or your conversation. Tests: `tests/test_choices.py`, `tests/test_search.py`.
+**Check it.** Set `local_only = true` with a `claude-...` model in the list and start the daemon. It stops and names the model. After a web search, find its request with `/sent`: it holds the question and the date, and nothing else from your files or your conversation. Tests: `tests/test_choices.py`, `tests/test_search.py`.
 
 **Limit.** Your messages still go through Telegram, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). With a cloud model, the provider sees the conversation and the files the agent reads. The workspace is shared by all models: after a switch, the new one can read the same files, also those that the old one wrote.
 
@@ -97,7 +97,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 ### User control
 
-**Promise.** Writing a file, running a command and searching the web always wait for your tap. There is no setting that skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
+**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. A web search whose question holds a web address always waits too. What runs after a tap is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
 
 You also set each tool in `config.toml`:
 
@@ -106,21 +106,28 @@ You also set each tool in `config.toml`:
 | read a file | `log`, `ask`, `off` | `log`: runs without asking, and is logged |
 | write a file | `ask`, `off` | `ask` |
 | run a command | `ask`, `off` | `ask` |
-| search the web, with a Claude model | `ask`, `off` | `ask` |
+| search the web, with a Claude model | `log`, `ask`, `off` | `log`: searches without asking, and is logged; a question with a web address in it still asks |
+
+The defaults are those in `config.example.toml`. If your `config.toml` has no line for web search, every search asks.
 
 The phone can make a tool stricter, never looser. To loosen one you have to be logged in to the machine that Doudou runs on: edit `config.toml`, delete `data/phone.json` and restart.
 
 **Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_search.py`.
 
-**Limit.** Reads do not ask by default, and what is read goes to the model you chose. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. Read the card before you tap.
+**Limit.** Reads do not ask by default, and what is read goes to the model you chose. A plain search does not ask by default either, and its question goes to Anthropic. An approved command can do anything that the runner's user can do, also to Doudou. It can leave a program running that outlives the time limit and `/stop`, or that answers in place of the runner, so that later cards and results are wrong. Without Docker it can also change the settings above. Read the card before you tap.
 
 ## Web search
 
-In a conversation with a Claude model, the agent can ask to look something up on the web, or to read a public page. It cannot search by itself: it writes a question, and you see that question on a card. After you tap Approve, Doudou sends a separate request to the same Claude model. It holds the question, today's date and a fixed instruction: no file, nothing of your conversation, and none of the tools above. Anthropic runs the search and reads the pages. The answer comes back with the search terms, the pages it read and the sources, and `/log` shows them.
+In a conversation with a Claude model, the agent can look something up on the web. For that it writes a question, and Doudou sends the question to the same Claude model in a separate request. That request holds the question, today's date and a fixed instruction: no file, nothing else of your conversation, and none of the tools above. Anthropic runs the search. The answer comes back with the search terms and the sources, and `/log` shows them.
 
-- One question can lead to at most five searches and five pages. Anthropic charges [$10 per 1000 searches](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool), plus the tokens.
+A plain question does not ask you first, unless you set `web_search` to `ask`. It cannot open a page: the answer comes from what the search engine returns.
+
+A question with a web address in it always asks, because an address can carry your data to whoever runs that server. You see the whole question on a card. After you tap Approve, Anthropic can also open pages for it, and the answer lists them. When in doubt Doudou asks: `node.js` looks like an address too.
+
+- One question can lead to at most five searches and five pages, and the agent can ask several questions for one message of yours. Anthropic charges [$10 per 1000 searches](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool), plus the tokens.
 - A page can be wrong, or try to mislead the model. What it says is marked as text from the web, and every later card in that conversation reminds you that such text was read. A file change or a command still waits for your tap.
-- Text planted in a file or on a page can try to get the content of your files into the next question. So read the whole question before you approve it. What you approve leaves your machine. Such text can also try to put file content into a link in a reply. No card asks about that, so look at the address before you tap it.
+- Text planted in a file or on a page can try to get the content of your files into the next question. With `log`, the words of a plain question go to Anthropic, and from there to the search engine, before you see them. Set `ask` if you do not want that. When a card asks, read the whole question. What you approve can also reach the server of a page.
+- A planted text can also try to put file content into a link in a reply. No card asks about that, so look at the address before you tap it.
 
 ## Who sees what
 
@@ -130,13 +137,13 @@ In a conversation with a Claude model, the agent can ask to look something up on
 | File contents | when a card, a reply, `/log` or `/sent` shows them | when the agent reads the file | yes |
 | Commands and file changes | yes, on the card | yes, the model wrote them | yes |
 | Command output | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
-| The question for a web search | yes, on the card | yes | yes |
+| The question for a web search | when a card, `/log` or `/sent` shows it | yes | yes |
 | The answer to a web search | when a card, a reply, `/log` or `/sent` shows it | yes | yes |
 | The log and the record of requests | what `/log` and `/sent` show | no | yes |
 | Bot token | yes, it is their token | no | the daemon; without Docker, also an approved command |
 | API key | no | yes, it is their key | the daemon; without Docker, also an approved command |
 
-A web search reaches others too. The servers of the pages get requests from Anthropic, not from your machine. The search engine may see the search terms.
+A web search reaches others too. The search engine may see the search terms. If you approved the question, the servers of the pages get requests, from Anthropic and not from your machine.
 
 On a rented server, the hosting company can also reach what the last column lists.
 
@@ -240,7 +247,7 @@ They run the real daemon and a real runner between a fake Telegram and fake mode
 
 - One owner, one task at a time, text messages. No voice or schedules, and no web search with a local model.
 - The conversation is kept in memory. A restart begins a new one, and so does `/start`.
-- Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change, a command or a search that you did not approve. It does not stop the model from reading more files, unless you set `read_file` to `ask`.
+- Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files or from a plain search, unless you set `read_file` and `web_search` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
 - Small local models make mistakes. Asked to change one line, `qwen3.5:4b` sometimes wanted to replace the whole file with that line. It is now told to keep the rest, and did so in the tries since then. The card shows what a change would remove, so read it.
 - A command is stopped after two minutes.

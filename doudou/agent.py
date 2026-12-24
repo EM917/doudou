@@ -1,5 +1,5 @@
-"""The agent: a tool loop on the Messages API. It logs every call first, and asks before a change, a command
-or a web search."""
+"""The agent: a tool loop on the Messages API. It logs every call first, and asks before a change or a command.
+The settings say if it also asks before a read or a web search."""
 import difflib
 import json
 
@@ -7,19 +7,19 @@ import anthropic
 
 from doudou.models import Model, RunsElsewhere
 from doudou.phone import visible
-from doudou.search import search
+from doudou.search import holds_address, search
 from doudou.tools import call_runner, problem_with, tools_for
 
-MAX_MODEL_CALLS = 50  # per message from the owner; reads do not ask, so something has to end a loop
+MAX_MODEL_CALLS = 50  # per message from the owner; reads and searches may not ask, so something has to end a loop
 DIFF_LINES = 4_000  # comparing more can take minutes
 
 SYSTEM = """You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
 The owner talks to you from a phone through Telegram.
 
-write_file, run_command and web_search wait until the owner has seen the exact arguments and tapped Approve. \
-The owner may have set read_file to wait too, and can turn any tool off. Make each call easy to judge on a small \
-screen: one purpose per command, and no unrelated steps chained together. If a call is denied, do not try it again \
-in another form. Say what you wanted to do and ask.
+write_file and run_command wait until the owner has seen the exact arguments and tapped Approve, and so does \
+web_search when the question holds a web address. The owner may have set read_file and every web_search to wait too, \
+and can turn any tool off. Make each call easy to judge on a small screen: one purpose per command, and no unrelated \
+steps chained together. If a call is denied, do not try it again in another form. Say what you wanted to do and ask.
 
 write_file replaces the whole file. Before you change a file that exists, read it, and keep all that the owner \
 did not ask to change.
@@ -137,10 +137,10 @@ class Agent:
         elif self.choices.level(name) == "off":
             self.store.decide(call, "denied: the tool is off")
             text = "The owner turned this tool off. Nothing ran."
-        elif self.choices.level(name) == "log":  # only read_file can be set to this
+        elif self.choices.level(name) == "log" and not (name == "web_search" and holds_address(args["question"])):
             payload = encode(tool=name, args=args)
-            self.store.decide(call, "read, not asked")
-            ok, text = self.execute(call, payload, cancel)
+            self.store.decide(call, "read, not asked" if name == "read_file" else "searched, not asked")
+            ok, text = self.execute(call, payload, cancel, approved=False)
         else:
             ok, text = self.ask_owner(call, name, args, cancel)
         return {"type": "tool_result", "tool_use_id": block.id, "content": text, "is_error": not ok}
@@ -172,7 +172,7 @@ class Agent:
         if not approval.redeem(payload):
             self.phone.tell(f"#{call} {decision}. Nothing ran.")
             return False, f"This call was {decision}. Nothing ran."
-        ok, text = self.execute(call, payload, cancel)
+        ok, text = self.execute(call, payload, cancel, approved=True)
         done = {"read_file": "Read.", "web_search": "Answered."}  # not a line of what came back
         summary = done[name] if ok and name in done else text.splitlines()[0]
         self.phone.tell(f"#{call} approved. {summary}\n/log {call} shows the details.")
@@ -185,6 +185,8 @@ class Agent:
             block = args["command"]
         elif name == "web_search":
             about = f"Goes to: {self.model.name} at {self.model.host}, which searches the web\n"
+            if holds_address(args["question"]):
+                about += "It can hold a web address. The server behind an address sees all of that address.\n"
             block = args["question"]
         else:
             target, about = quote(request["expect"]["target"]), f"Path: {quote(args['path'])}\n"
@@ -206,11 +208,11 @@ class Agent:
             f"{lines}\n(end)",  # Telegram cuts blank space at the end of a message, so end with a word
             buttons=[("Approve", approval.button("a")), ("Deny", approval.button("d"))])
 
-    def execute(self, call, payload, cancel):
+    def execute(self, call, payload, cancel, approved):
         self.store.start(call)
         request = json.loads(payload)
         if request["tool"] == "web_search":  # not in the runner, which has no network
-            reply = search(self.model, request["args"]["question"], cancel)
+            reply = search(self.model, request["args"]["question"], cancel, approved)
             self.searched |= reply["web"]
         else:
             reply = call_runner(self.socket, payload, cancel)

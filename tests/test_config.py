@@ -26,6 +26,13 @@ def test_a_good_setup_loads_and_does_not_print_secrets(setup):
     assert "telegram_token" not in repr(loaded) and "api_key" not in repr(loaded)
 
 
+def test_a_tool_that_the_file_does_not_name_asks_unless_it_reads(setup):
+    """A file from before a tool was there must not let that tool run without asking."""
+    assert config.load(setup()).tools == {
+        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask"}
+    assert config.load(setup(GOOD + '[tools]\nweb_search = "log"\n')).tools["web_search"] == "log"
+
+
 def test_secrets_can_come_from_the_environment(setup, monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "from-env")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "key-from-env")
@@ -58,4 +65,5 @@ def test_the_example_config_needs_an_owner_and_is_otherwise_valid(setup):
     example = (REPO / "config.example.toml").read_text()
     with pytest.raises(config.ConfigError, match="allowed_user_id"):
         config.load(setup(settings=example))
-    assert config.load(setup(settings=example.replace("allowed_user_id = 0", "allowed_user_id = 7")))
+    loaded = config.load(setup(settings=example.replace("allowed_user_id = 0", "allowed_user_id = 7")))
+    assert loaded.tools == {"read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "log"}

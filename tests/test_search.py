@@ -1,4 +1,5 @@
-"""A web search sends the question on the card and nothing else, and only after Approve."""
+"""A web search sends the question and nothing else. With the setting "ask", and for a question that holds a web
+address, it does so only after Approve."""
 import hashlib
 import html
 import json
@@ -51,6 +52,65 @@ def look_up(rig, *blocks, stop="end_turn"):
     rig.said("claude-test:\nok", after=card["next"])
     rig.idle()
     return rig.model.results()[0]
+
+
+@pytest.fixture
+def free_rig(make_rig):
+    """One that searches without asking. The others have no line for it, so they ask."""
+    rig = make_rig(settings='[tools]\nweb_search = "log"')
+    rig.start_daemon()
+    return rig
+
+
+def test_a_plain_search_does_not_ask_and_opens_no_page(free_rig):
+    rig = free_rig
+    (rig.workspace / "diary.txt").write_text("CANARY-file")
+    rig.model.will(tool("read_file", path="diary.txt"))
+    rig.model.will(tool("web_search", question=QUESTION))
+    rig.model.will(*LOOKED, stop="pause_turn")
+    rig.model.will(cited("Rain.", ON_RESULT))
+    rig.telegram.message("CANARY-words")
+    rig.said("claude-test:\nok")
+    rig.idle()
+    first, second = searches(rig.model)
+    assert first["messages"] == [{"role": "user", "content": QUESTION}] and "CANARY" not in json.dumps([first, second])
+    assert first["tools"] == second["tools"] == [
+        {"type": "web_search_20260318", "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]}]
+    assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
+    row = rig.rows()[1]
+    assert (row["decision"], row["ok"]) == ("searched, not asked", 1) and row["result"] == rig.model.results()[0]["content"]
+    rig.model.will(tool("run_command", command="true"))
+    rig.telegram.message("next")
+    assert NOTE in rig.card()["shown"]
+
+
+@pytest.mark.parametrize("answer", ["approve", "deny"])
+def test_a_question_with_an_address_always_asks(free_rig, answer):
+    rig, question = free_rig, "What does https://forecast.example/today say?"
+    card = ask(rig, question)
+    assert "\nIt can hold a web address. The server behind an address sees all of that address.\n" in card["shown"]
+    assert not searches(rig.model) and rig.rows()[0]["decision"] is None
+    rig.telegram.tap(card[answer])
+    rig.said("claude-test:\nok")
+    assert [(request["messages"][0]["content"], [tool["name"] for tool in request["tools"]])
+            for request in searches(rig.model)] == [(question, ["web_search", "web_fetch"])] * (answer == "approve")
+
+
+@pytest.mark.parametrize("question", [
+    "https://a.example", "HTTP:evil", "Read http://2130706433/x", "ftp://a", "mailto:a", "//a/b", "a\\b", "http%3A1",
+    "a.example/b?c=d", "Is a.example down?", "diary-text.a.example", "me@a.example", "www.1", "10.0.0.1/a", "[2001:db8::1]/a",
+    "例子.中国/a", "भारत.भारत", "a.xn--p1ai", "a。com/b", "ｗｗｗ．ａ．ｃｏｍ", "http：／／1", "a\u200b.\u200bcom", "a.c\u00adom",
+])
+def test_what_counts_as_an_address(question):
+    assert search.holds_address(question)
+
+
+@pytest.mark.parametrize("question", [
+    QUESTION, "What did the U.S. decide, e.g. in 2025?\nAnd the E.U.?", "Is 3.5 kg at 15:30 more than 2.1 kg?",
+    "巴黎明天会下雨吗？请给出温度。单位：摄氏度", "Is a car with 100 km/h faster than... a train?", "Rain (50%), or sun?",
+])
+def test_what_does_not_count_as_an_address(question):
+    assert not search.holds_address(question)
 
 
 def test_a_search_takes_nothing_along_but_the_question_and_the_date(make_rig):
@@ -129,10 +189,10 @@ def test_a_local_model_has_no_search(make_rig):
     assert not rig.model.requests and not searches(rig.ollama) and len(rig.ollama.requests) == 2
     assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
     rig.telegram.message("/tools")
-    rig.said("web_search: ask (of ask, off), but not with a local model\n")
+    rig.said("web_search: ask (of log, ask, off), but not with a local model\n")
     rig.telegram.message("/model 2")
     rig.telegram.message("/tools")
-    rig.said("web_search: ask (of ask, off)\n")
+    rig.said("web_search: ask (of log, ask, off)\n")
     rig.telegram.message("go")
     rig.said("claude-test:\nok")
     assert "web_search" in [tool["name"] for tool in rig.model.requests[0]["tools"]]

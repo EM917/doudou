@@ -24,7 +24,8 @@ from doudou.store import Store
 
 HELP = """New conversation. Send me a message to start.
 
-File changes, commands and web searches wait for your Approve. /tools shows if reads do too. Every tool call is logged.
+File changes and commands wait for your Approve, and so does a web search with a web address in it. /tools shows if \
+reads and other searches do too. Every tool call is logged.
 
 /log shows the last tool calls, /log 12 shows one in full
 /sent shows the last requests to a model, /sent 12 shows one in full

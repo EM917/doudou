@@ -9,8 +9,10 @@ LEVELS = {  # what each tool may be set to, from loose to strict
     "read_file": ("log", "ask", "off"),
     "write_file": ("ask", "off"),
     "run_command": ("ask", "off"),
-    "web_search": ("ask", "off"),
+    "web_search": ("log", "ask", "off"),
 }
+# For a tool that config.toml does not name. An old file must not let a new tool run without asking.
+DEFAULTS = {name: "log" if name == "read_file" else "ask" for name in LEVELS}
 OLLAMA = "ollama/"  # a model with this prefix runs on this computer; any other goes to the Claude API
 MODEL = re.compile(rf"claude-[\w.-]+|{OLLAMA}[\w./:-]+")
 OLLAMA_CLOUD = re.compile(rf"{OLLAMA}.*[:-]cloud", re.IGNORECASE)  # Ollama sends these on to its own servers
@@ -34,7 +36,7 @@ class Config:
     api_key: str = field(repr=False)  # empty when every model is local
     local_only: bool = False
     ollama_url: str = "http://127.0.0.1:11434"
-    tools: dict = field(default_factory=lambda: {name: levels[0] for name, levels in LEVELS.items()})
+    tools: dict = field(default_factory=DEFAULTS.copy)
 
     @property
     def data(self):
@@ -79,7 +81,7 @@ def load(path):
     cloud = [name for name in settings["models"] if not name.startswith(OLLAMA)]
     if cloud and settings.get("local_only"):
         raise ConfigError(f"{path}: local_only is on, but these models are not on this computer: {', '.join(cloud)}.")
-    settings["tools"] = {name: settings.get("tools", {}).get(name, levels[0]) for name, levels in LEVELS.items()}
+    settings["tools"] = DEFAULTS | settings.get("tools", {})
 
     secrets = {}
     secrets_file = path.parent / "secrets.env"

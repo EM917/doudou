@@ -18,8 +18,8 @@ TOOLS = [
     _tool("run_command", "Run one shell command in the workspace with /bin/sh. There is no input and a time limit of "
           "two minutes. The owner sees the exact command and must approve it.", command="The shell command."),
     _tool("web_search", "Look something up on the web, or read a public page whose address is in the question. What "
-          "does the search sees only this question: no file, and nothing of this conversation. The owner sees the "
-          "exact question and must approve it, so leave private details out.",
+          "does the search sees only this question: no file, and nothing of this conversation. Leave private details "
+          "out. The owner must approve a question with a web address in it, so put one in only to have that page read.",
           question="A question that stands on its own."),
 ]
 

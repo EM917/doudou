@@ -297,8 +297,10 @@ def test_a_tool_turned_off_just_before_its_card_opens_is_denied(rig, monkeypatch
 
 
 @pytest.mark.parametrize("name", LEVELS)
-def test_the_phone_can_only_make_a_tool_stricter(rig, name):
-    tools, levels = rig.daemon.choices, LEVELS[name]
+def test_the_phone_can_only_make_a_tool_stricter(make_rig, name):
+    rig, levels = make_rig(settings=f'[tools]\n{name} = "{LEVELS[name][0]}"'), LEVELS[name]
+    rig.start_daemon()
+    tools = rig.daemon.choices
     for now, level in enumerate(levels):
         rig.telegram.message(f"/tools {name} {level}")
         rig.said(f"{name}: {level} (of", len(rig.telegram.sent))
@@ -310,7 +312,7 @@ def test_the_phone_can_only_make_a_tool_stricter(rig, name):
 
 
 @pytest.mark.parametrize("words", ["write_file log", "run_command log", "run_command auto", "run_command", "x ask",
-                                   "run_command ask now", "run_command allow", "READ_FILE off", "web_search log"])
+                                   "run_command ask now", "run_command allow", "READ_FILE off", "web_search on"])
 def test_there_is_no_other_setting(rig, words):
     rig.telegram.message(f"/tools {words}")
     rig.said("Write it like this: /tools read_file ask")

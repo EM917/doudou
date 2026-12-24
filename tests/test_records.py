@@ -1,5 +1,4 @@
 """What is kept on this computer: /sent matches what the model servers got, /export reads back, /delete leaves nothing."""
-import html
 import json
 import stat
 import threading
@@ -46,7 +45,8 @@ def test_the_sent_command_lists_requests_and_shows_one_in_full(rig):
     assert "to claude-test at 127.0.0.1: 1 new of 1 messages\n  CANARY-question" in listing
     assert "2 new of 3 messages\n  CANARY-file 你好 &lt;U+202E&gt; #9" in listing and "2 new of 5 messages" in listing
     rig.telegram.message("/sent 3")
-    shown = html.unescape(rig.said("To claude-test at 127.0.0.1")["text"]).replace("</pre>", "")
+    shown = rig.telegram.wait(lambda item: item["document"])["document"]  # too long for one message
+    assert "\nTo claude-test at 127.0.0.1\n" in shown
     assert "<U+202E>" in shown
     assert json.loads(shown[shown.index("{"):].replace("<U+202E>", "\u202e")) == rig.model.requests[2]
     rig.telegram.message("/sent 9")
