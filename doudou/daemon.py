@@ -20,7 +20,7 @@ from datetime import datetime
 
 from doudou.agent import Agent, source
 from doudou.choices import Choices
-from doudou.config import LEVELS, ConfigError, load, outside
+from doudou.config import LEVELS, NOBODY, ConfigError, load, outside
 from doudou.gate import Gate
 from doudou.phone import Phone, TelegramError, marked, visible
 from doudou.plans import Plans
@@ -72,9 +72,13 @@ class Daemon:
 
     def poll(self):
         calls = ", ".join(f"#{call}" for call in self.store.deny_unanswered())
-        self.phone.tell(f"Doudou started, with a new conversation.\n{self.where()}"
-                        + (f"\nThe daemon restarted. Now denied, and never run: {calls}" if calls else ""))
         print("daemon: polling Telegram", flush=True)
+        if self.owner == NOBODY:  # there is no such chat, so a message to it would only print an error
+            print("daemon: allowed_user_id is still 1. Send your bot a message, and your user id appears here.",
+                  flush=True)
+        else:
+            self.phone.tell(f"Doudou started, with a new conversation.\n{self.where()}"
+                            + (f"\nThe daemon restarted. Now denied, and never run: {calls}" if calls else ""))
         offset, seen = 0, collections.deque(maxlen=100)
         while True:
             try:
@@ -137,7 +141,9 @@ class Daemon:
         tap, message = update.get("callback_query"), update.get("message")
         sender = (tap or message or {}).get("from", {}).get("id")
         if sender != self.owner:
-            print(f"daemon: dropped an update from user id {sender}", flush=True)
+            print(f"daemon: dropped an update from user id {sender}"
+                  + (f". If you sent it, write allowed_user_id = {sender} in config.toml and restart the daemon."
+                     if sender and self.owner == NOBODY else ""), flush=True)
         elif tap:
             data = tap.get("data", "")
             decision = self.gate.tap(data)

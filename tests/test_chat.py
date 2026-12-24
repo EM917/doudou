@@ -26,7 +26,25 @@ def test_other_people_and_groups_are_dropped(rig, capsys):
     assert len(rig.model.requests) == 1
     assert timeless(rig.model.requests[0]["messages"]) == [{"role": "user", "content": "hello"}]
     assert len(rig.telegram.sent) == 2  # that it started, and the answer
-    assert f"dropped an update from user id {STRANGER}" in capsys.readouterr().out  # the README uses it to find an id
+    assert f"dropped an update from user id {STRANGER}\n" in capsys.readouterr().out  # not how to let it in
+
+
+def test_before_it_knows_its_owner_it_sends_nothing_and_shows_who_writes(make_rig, capsys):
+    rig = make_rig()
+    rig.config_file.write_text(rig.config_file.read_text().replace(f"allowed_user_id = {OWNER}", "allowed_user_id = 1"))
+    rig.make_daemon()
+    rig.poll_in_background(rig.daemon.run)
+    rig.telegram.push(message={"message_id": 1, "chat": {"id": OWNER}, "text": "no sender"})
+    rig.telegram.message("hello")
+    printed = []
+    wait_until(lambda: printed.append(capsys.readouterr().out) or f"user id {OWNER}" in "".join(printed))
+    assert "".join(printed) == (
+        "daemon: polling Telegram\n"
+        "daemon: allowed_user_id is still 1. Send your bot a message, and your user id appears here.\n"
+        "daemon: dropped an update from user id None\n"
+        f"daemon: dropped an update from user id {OWNER}. If you sent it, write allowed_user_id = {OWNER} in config.toml "
+        "and restart the daemon.\n")
+    assert not rig.telegram.sent and not rig.model.requests
 
 
 def test_everything_is_sent_to_the_owner_without_link_previews(rig):

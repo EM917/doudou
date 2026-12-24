@@ -72,10 +72,13 @@ class Rig:
         self.processes.append(process)
         return process
 
-    def start_daemon(self):
+    def make_daemon(self):
         c = config.load(self.config_file)
         with mock.patch.object(models, "CLAUDE_API", self.model.url):
             self.daemon = Daemon(c, Phone(c.telegram_token, c.allowed_user_id, self.telegram.url))
+
+    def start_daemon(self):
+        self.make_daemon()
         start = len(self.telegram.sent)
         self.poll_in_background(self.daemon.run)
         self.said("Doudou started", start)

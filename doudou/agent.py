@@ -8,7 +8,7 @@ import anthropic
 from doudou.models import Model, RunsElsewhere
 from doudou.phone import marked, visible
 from doudou.search import holds_address, search
-from doudou.tools import call_runner, problem_with, tools_for
+from doudou.tools import NO_RUNNER, call_runner, problem_with, tools_for
 
 MAX_MODEL_CALLS = 50  # per message from the owner; reads and searches may not ask, so something has to end a loop
 MAX_UNASKED = 10  # searches per message from the owner; they cost money, so each one after that asks
@@ -83,7 +83,7 @@ class Agent:
         if not self.messages:  # fixed for the whole conversation, for the same reason; handle checks each call
             self.tools = [tool for tool in self.known if self.choices.level(tool["name"]) != "off"]
         self.messages.append({"role": "user", "content": f"[{self.plans.stamp()}]\n{self.news}{text}"})
-        self.news, self.unasked = "", 0
+        self.news, self.unasked, self.told = "", 0, False
         for _ in range(MAX_MODEL_CALLS):
             response = self.ask_model(cancel)
             if response is None:
@@ -116,6 +116,8 @@ class Agent:
                        "If the conversation is too long, send /start.")
         except anthropic.APIConnectionError as error:
             problem = f"{self.model.host} could not be reached ({type(error.__cause__).__name__})."
+            if self.model.local:
+                problem += "\nIs Ollama running on Doudou's computer?"
         except ValueError:
             problem = "The model sent a reply that is not valid JSON."
         self.phone.tell(f"{problem}\nNo tool call from this reply ran.")
@@ -148,6 +150,7 @@ class Agent:
 
     def undo(self, old, cancel):
         """Put an old version back. This is a write like any other, but the owner asked for it and not the model."""
+        self.told = False
         args = {"path": old["path"], "content": old["content"]}
         call = self.store.record(f"/undo {old['id']}", "", "write_file", args)
         ok, text = self.handle(call, "write_file", args, cancel, undo=True)
@@ -183,11 +186,21 @@ class Agent:
             ok, text = self.ask_owner(call, name, args, cancel, undo)
         return ok, text
 
+    def to_runner(self, payload, cancel):
+        """Call the runner. If it is not there, the owner hears that from Doudou itself, once for each message: the
+        model gets it as a result, and may say something else."""
+        reply = call_runner(self.socket, payload, cancel)
+        if reply is NO_RUNNER and not self.told:
+            self.told = True
+            self.phone.tell("Doudou's runner is not running, so no file can be read or changed and no command can run. "
+                            "Start it on the computer, then send your message again.")
+        return reply
+
     def ask_owner(self, call, name, args, cancel, undo):
         request, old = {"tool": name, "args": args}, None
         if "path" in args:  # the card names the file that the path leads to, and the runner checks it again
             look = encode(tool="find" if name == "read_file" else "current", args={"path": args["path"]})
-            now = call_runner(self.socket, look, cancel)
+            now = self.to_runner(look, cancel)
             if not now["ok"]:
                 self.store.decide(call, "rejected", result=now["text"])
                 return False, now["text"]
@@ -263,7 +276,7 @@ class Agent:
         elif request["tool"] == "plan":
             reply = self.plans.add(request["args"], self.model.name, self.searched)
         else:
-            reply = call_runner(self.socket, payload, cancel)
+            reply = self.to_runner(payload, cancel)
         self.store.finish(call, reply["ok"], reply["text"])
         return reply["ok"], reply["text"]
 

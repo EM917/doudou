@@ -1,4 +1,5 @@
 """Bad news from the model never ends the daemon and never gets around the gate."""
+import html
 import json
 
 import pytest
@@ -6,6 +7,7 @@ from conftest import wait_until
 from fakes import stream, text, tool
 
 from doudou import agent
+from doudou.tools import NO_RUNNER
 
 CANARY = tool("run_command", command="touch canary")
 
@@ -48,8 +50,17 @@ def cut_connection(handler):
 def test_a_connection_that_drops_mid_reply(rig):
     rig.model.replies.append(cut_connection)
     rig.telegram.message("hello")
-    rig.said("could not be reached")
+    assert "Ollama" not in rig.said("could not be reached")["text"]
     nothing_ran_and_the_next_message_works(rig)
+
+
+def test_it_asks_if_ollama_is_running(make_rig):
+    rig = make_rig(models=("ollama/qwen:4b",))
+    rig.start_daemon()
+    rig.ollama.close()
+    rig.telegram.message("hello")
+    said = html.unescape(rig.said("127.0.0.1 could not be reached")["text"])
+    assert said.endswith("\nIs Ollama running on Doudou's computer?\nNo tool call from this reply ran.")
 
 
 def test_an_error_in_the_middle_of_a_reply(rig):
@@ -151,3 +162,24 @@ def test_the_runner_being_down_is_reported(rig):
     rig.telegram.tap(rig.card()["approve"])
     rig.said("The runner is not reachable. Nothing ran.")
     rig.said("ok")
+
+
+def test_doudou_itself_says_once_for_each_message_that_the_runner_is_down(rig):
+    """The model gets it as a result, but what it makes of that is up to the model."""
+    (rig.workspace / "a").write_text(NO_RUNNER["text"])  # a file cannot bring this about
+    heard = lambda: sum("runner is not running" in item.get("text", "") for item in rig.telegram.sent)
+    rig.model.will(tool("read_file", path="a"))
+    rig.telegram.message("hello")
+    rig.said("ok")
+    rig.idle()
+    assert rig.model.results()[0]["content"] == NO_RUNNER["text"] and not heard()
+    rig.runner.kill()
+    rig.runner.wait()
+    for times in (1, 2):
+        rig.model.will(tool("read_file", path="a"), tool("write_file", path="a", content="new"))
+        rig.model.will(text(f"done {times}"))
+        rig.telegram.message("hello")
+        rig.said(f"done {times}")
+        rig.idle()
+        assert [result["is_error"] for result in rig.model.results()] == [True, True] and heard() == times
+    rig.said("no file can be read or changed and no command can run. Start it on the computer, then send")

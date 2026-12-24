@@ -47,6 +47,9 @@ def problem_with(name, args, tools):
     return None
 
 
+NO_RUNNER = {"ok": False, "text": "The runner is not reachable. Nothing ran."}
+
+
 def call_runner(path, payload, cancel):
     """Send one request to the runner and wait. Setting `cancel` hangs up, and the runner then kills the command.
     `ok` is None if the call may have happened, in part or in full."""
@@ -56,7 +59,7 @@ def call_runner(path, payload, cancel):
         try:
             runner.connect(str(path))
         except OSError:
-            return {"ok": False, "text": "The runner is not reachable. Nothing ran."}
+            return NO_RUNNER
         try:
             runner.sendall(payload + b"\n")
             runner.settimeout(0.2)

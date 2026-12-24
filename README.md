@@ -161,7 +161,7 @@ You need macOS or Linux, a Telegram account, and either a [Claude API key](https
 
 3. Put the token, and the API key if you use Claude, in `secrets.env`. In `config.toml`, list your models and set `timezone`. `allowed_user_id` can stay `1` for now. Doudou plans and shows all times in that zone, and in UTC without that line.
 4. Start it, in one of the ways below.
-5. Send your bot a message. The daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
+5. Send your bot a message. It does not answer yet, but the daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
 
 **With Docker** (recommended). The runner gets no network, no secrets and no view of the log.
 
