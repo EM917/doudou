@@ -1,4 +1,5 @@
 """Settings from config.toml, secrets from the environment or secrets.env. Any problem stops the start."""
+import json
 import os
 import re
 import tomllib
@@ -58,9 +59,22 @@ CHECKS = {
     "local_only": lambda value: type(value) is bool,
     "ollama_url": lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
     "timezone": lambda value: type(value) is str and value in zoneinfo.available_timezones(),
-    "tools": lambda value: type(value) is dict and all(level in LEVELS.get(name, ()) for name, level in value.items()),
+    "tools": lambda value: type(value) is dict,  # for what is in it, see problem_in
 }
 REQUIRED = ("allowed_user_id", "models", "approval_timeout_seconds")
+
+
+def problem_in(tools):
+    """What is wrong under [tools], or None. Every line below [tools] belongs to it, so one that was added at the end of
+    the file does too."""
+    for name, level in tools.items():
+        if name in CHECKS:
+            return f"{name} stands under [tools]. Move that line above [tools]."
+        if name not in LEVELS:
+            return f"there is no tool {name}. There are: {', '.join(LEVELS)}."
+        if level not in LEVELS[name]:
+            return f"{name} has to be one of these: {json.dumps(LEVELS[name])[1:-1]}."
+    return None
 
 
 def read_own_file(path):
@@ -79,13 +93,16 @@ def load(path):
         raise ConfigError(f"{path}: {error}") from None
     if unknown := settings.keys() - CHECKS.keys():
         raise ConfigError(f"{path}: unknown setting {', '.join(sorted(unknown))}.")
+    tools = settings.get("tools", {})
+    if type(tools) is dict and (problem := problem_in(tools)):  # now, because a setting that is in there seems missing
+        raise ConfigError(f"{path}: {problem}")
     for name, valid in CHECKS.items():
         if name in REQUIRED and name not in settings or name in settings and not valid(settings[name]):
             raise ConfigError(f"{path}: {name} is missing or not valid. See config.example.toml.")
     cloud = [name for name in settings["models"] if not name.startswith(OLLAMA)]
     if cloud and settings.get("local_only"):
         raise ConfigError(f"{path}: local_only is on, but these models are not on this computer: {', '.join(cloud)}.")
-    settings["tools"] = DEFAULTS | settings.get("tools", {})
+    settings["tools"] = DEFAULTS | tools
 
     secrets = {}
     secrets_file = path.parent / "secrets.env"

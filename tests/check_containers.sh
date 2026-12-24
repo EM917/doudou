@@ -7,7 +7,9 @@ copy=$(mktemp -d "${TMPDIR:-/tmp}/doudou-check.XXXXXX")  # Docker has to be able
 cp -R "$(dirname "$0")/../." "$copy"
 cd "$copy"
 canary="canary-$RANDOM$RANDOM" probe="probe-$RANDOM$RANDOM"
-sed 's/^allowed_user_id = 0/allowed_user_id = 1/' config.example.toml > config.toml
+# This time zone has an older name, which the system in the image does not know.
+sed -e 's/^allowed_user_id = 0/allowed_user_id = 1/' -e 's|^timezone = "UTC"|timezone = "US/Pacific"|' \
+    config.example.toml > config.toml
 printf 'TELEGRAM_BOT_TOKEN=%s\nANTHROPIC_API_KEY=%s\n' "$canary" "$canary" > secrets.env
 chmod 600 config.toml secrets.env
 mkdir -p data workspace
