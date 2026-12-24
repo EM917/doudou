@@ -380,6 +380,11 @@ def test_searches_are_in_the_record_of_requests(rig):
     rig.model.wait_for_requests(5)
     rig.idle()
     assert [rig.daemon.store.request(number) for number in range(1, 6)] == rig.model.requests
+    replies = rig.rows("replies")
+    assert [(row["id"], row["stop_reason"]) for row in replies] == [
+        (1, "tool_use"), (2, "pause_turn"), (3, "end_turn"), (4, "end_turn"), (5, "end_turn")]
+    assert json.loads(replies[1]["content"]) == searches(rig.model)[1]["messages"][1]["content"]
+    assert json.loads(replies[2]["content"]) == [text("Rain.")]
     rig.telegram.message("/sent")
     listing = html.unescape(rig.said("Last requests to a model.")["text"])
     assert listing.count(f": 1 messages\n  {QUESTION}") == 2 and "sent again" not in listing

@@ -384,6 +384,21 @@ def test_a_card_of_a_planned_request_can_be_answered_in_words(rig, clock):
     assert not (rig.workspace / "canary").exists()
 
 
+def test_the_morning_report_is_in_the_records_after_a_new_start(rig, clock):
+    put(rig, "What is open?", "2026-12-24 08:00", "daily", "request")
+    rig.model.will(text("Good morning. CANARY-report"))
+    clock.set("2026-12-24 08:00")
+    rig.said("CANARY-report")
+    rig.idle()
+    rig.telegram.message("/start")
+    rig.telegram.message("/export")
+    rig.said("Written on the computer")
+    folder, = (rig.home / "data" / "exports").iterdir()
+    request, reply = (json.loads((folder / f"{name}.json").read_text())[-1] for name in ("sent", "replies"))
+    assert reply["id"] == request["id"] and "What is open?" in request["body"]
+    assert json.loads(reply["content"]) == [text("Good morning. CANARY-report")]
+
+
 def test_no_answer_to_a_request_that_ran_alone_means_no(make_rig, clock):
     rig = make_rig(settings=SETTINGS, timeout=1)
     rig.start_daemon()

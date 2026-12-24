@@ -68,7 +68,7 @@ class Agent:
     def __init__(self, config, phone, store, gate, choices, plans):
         self.socket, self.phone, self.store, self.gate = config.socket, phone, store, gate
         self.choices, self.plans = choices, plans
-        self.models = {name: Model(name, config, store) for name in config.models}
+        self.models = {name: Model(name, config, store, phone.tell) for name in config.models}
         self.start_over()
 
     def start_over(self):
@@ -129,6 +129,9 @@ class Agent:
 
     def finish(self, response, calls):
         """The reply ended without a request to run tools. A call inside a cut reply is logged, never run."""
+        text = words(response)
+        if text and response.stop_reason != "refusal":
+            self.say(text)  # ahead of the log: if that cannot be written, the owner still gets the answer
         for block in calls:
             call = self.store.record(self.model.name, self.model.host, block.name, block.input)
             self.store.decide(call, "rejected", result=f"The reply ended early: {response.stop_reason}.")
@@ -136,11 +139,9 @@ class Agent:
             self.phone.tell("The model declined this request. No tool call from this reply ran.\n"
                             "Rephrase it, or send /start for a new conversation.")
             return
-        text = words(response)
-        if text:
-            self.say(text)
         if response.stop_reason != "end_turn":
-            self.phone.tell(f"The reply ended early: {response.stop_reason}. No tool call from it ran.")
+            self.phone.tell(f"The reply ended early: {response.stop_reason}. No tool call from it ran."
+                            + ("" if response.stop_reason else " It broke off, so it is not in your records."))
         elif not text:
             self.phone.tell("(The model sent no text.)")
         if response.stop_reason == "end_turn" and response.content and not calls:

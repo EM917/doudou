@@ -91,7 +91,11 @@ def test_a_call_in_a_reply_that_ended_early_is_logged_and_not_run(rig, stop, sai
     rig.model.replies.append(((text("Let me"), CANARY), stop))
     rig.telegram.message("hello")
     rig.said(said)
+    rig.idle()
     assert [row["decision"] for row in rig.rows()] == ["rejected"]
+    assert [row["stop_reason"] for row in rig.rows("replies")] == ([stop] if stop else [])  # None: it broke off
+    notes = [item["text"] for item in rig.telegram.sent if "your records" in item.get("text", "")]
+    assert [note.endswith("It broke off, so it is not in your records.") for note in notes] == [True] * (not stop)
     nothing_ran_and_the_next_message_works(rig)
 
 

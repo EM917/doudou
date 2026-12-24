@@ -1,14 +1,19 @@
 """What is kept on this computer: /sent matches what the model servers got, /export reads back, /delete leaves nothing."""
 import json
 import os
+import sqlite3
 import stat
+import subprocess
+import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from conftest import wait_until
-from fakes import STRANGER, text, thinking, timeless, tool
+from fakes import STRANGER, stream, text, thinking, timeless, tool
+from test_model_errors import cut_connection
 
 from doudou import config, models
 from doudou.store import Store
@@ -24,7 +29,7 @@ def talk(rig):
     rig.telegram.message("more")
     rig.model.wait_for_requests(3)
     rig.idle()
-    wait_until(lambda: sum(item.get("text") == "claude-test:\nok" for item in rig.telegram.sent) == 2)
+    rig.daemon.phone.line.submit(int).result()  # all messages are out
 
 
 def test_sent_is_what_the_model_server_got(make_rig):
@@ -95,10 +100,11 @@ def test_export_reads_back_and_does_not_go_through_telegram(rig):
     folder, = (rig.home / "data" / "exports").iterdir()
     assert json.loads((folder / "calls.json").read_text()) == rig.rows()
     assert json.loads((folder / "sent.json").read_text()) == rig.rows("sent")
+    assert json.loads((folder / "replies.json").read_text()) == rig.rows("replies")
     assert json.loads((folder / "replaced.json").read_text()) == rig.rows("replaced") == []
-    assert len(rig.rows()) == 1 and len(rig.rows("sent")) == 3
+    assert len(rig.rows()) == 1 and len(rig.rows("sent")) == len(rig.rows("replies")) == 3
     assert "CANARY-file" in (folder / "sent.json").read_text()
-    assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700] + [0o600] * 3
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700] + [0o600] * 4
     message, = rig.telegram.sent[before:]
     assert message["method"] == "sendMessage" and str(folder) in message["text"] and "CANARY" not in str(message)
 
@@ -108,6 +114,150 @@ def test_in_docker_the_export_is_named_as_it_is_on_the_computer(rig, monkeypatch
     monkeypatch.setattr(rig.daemon.store, "export", lambda name: Path("/doudou/data/exports", name))
     rig.telegram.message("/export")
     assert "\n./data/exports/2" in rig.said("(./ is Doudou's folder on the computer".replace("'", "&#x27;"))["text"]
+
+
+def test_a_reply_is_kept_whole_with_the_number_of_its_request(rig):
+    """Also the last one, which no later request repeats."""
+    rig.model.will(thinking("signed"), text("Looking."), tool("read_file", path="a"),
+                   usage={"input_tokens": 12, "cache_read_input_tokens": 5000, "output_tokens": 345})
+    rig.model.will(text("早上好 CANARY-last"))
+    rig.telegram.message("hello")
+    rig.said("CANARY-last")
+    rig.idle()
+    first, last = rig.rows("replies")
+    assert (first["id"], last["id"]) == (1, 2) and rig.rows("sent")[1]["at"] <= last["at"] <= time.time()
+    assert json.loads(first["content"]) == rig.model.requests[1]["messages"][1]["content"]  # as it goes back to the API
+    assert json.loads(first["usage"]) == {"input_tokens": 12, "cache_read_input_tokens": 5000, "output_tokens": 345}
+    assert (first["stop_reason"], last["stop_reason"]) == ("tool_use", "end_turn")
+    assert json.loads(last["content"]) == [text("早上好 CANARY-last")]
+    rig.telegram.message("/start")
+    rig.telegram.message("/export")
+    rig.said("Written on the computer")
+    folder, = (rig.home / "data" / "exports").iterdir()
+    assert "早上好 CANARY-last" in (folder / "replies.json").read_text(encoding="utf-8")
+
+
+def test_without_token_counts_from_the_api_the_record_has_none(tmp_path):
+    store = Store(tmp_path / "data")
+    store.received(7, {"content": [], "stop_reason": "end_turn"})
+    row, = store.recent("replies")
+    assert (row["id"], row["usage"], row["content"]) == (7, None, "[]")
+
+
+def test_a_reply_goes_with_the_attempt_that_it_answers(make_rig, monkeypatch):
+    monkeypatch.setattr(models, "RETRIES", 1)
+    rig, release = make_rig(), threading.Event()
+    rig.start_daemon()
+    rig.model.will_fail(529, "overloaded_error")
+    rig.telegram.message("hello")
+    rig.said("ok")
+    rig.idle()
+    assert [row["id"] for row in rig.rows("sent")] == [1, 2] and [row["id"] for row in rig.rows("replies")] == [2]
+    late = stream((text("late"),), "end_turn")
+    rig.model.replies.append(lambda handler: release.wait(30) and handler.reply(200, late, "text/event-stream"))
+    rig.telegram.message("slow")
+    rig.model.wait_for_requests(3)
+    rig.telegram.message("/stop")
+    rig.idle()
+    rig.model.will(text("in time"))
+    rig.telegram.message("again")
+    rig.said("in time")
+    release.set()
+    time.sleep(0.5)
+    assert [(row["id"], json.loads(row["content"])[0]["text"]) for row in rig.rows("replies")] == [
+        (2, "ok"), (4, "in time")]
+
+
+@pytest.mark.parametrize("how", ["stop", "error", "restart"])
+def test_a_reply_that_was_cut_off_is_not_kept(make_rig, how):
+    rig, sent, release = make_rig(), threading.Event(), threading.Event()
+    daemon = rig.spawn_daemon() if how == "restart" else rig.start_daemon()
+
+    def half(handler):
+        """Send all of a reply but its end, and wait."""
+        body = stream((text("CANARY-half"),), "end_turn")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        handler.wfile.write(body[:body.index(b"event: message_delta")])
+        sent.set()
+        release.wait(30)
+
+    rig.model.replies.append(cut_connection if how == "error" else half)
+    rig.telegram.message("hello")
+    rig.model.wait_for_requests(1)
+    if how == "error":
+        rig.said("could not be reached")
+    else:
+        assert sent.wait(15)
+        time.sleep(0.5)  # for that half to arrive
+    if how == "stop":
+        rig.telegram.message("/stop")
+        rig.said("Stopping.")
+        rig.idle()
+    elif how == "restart":
+        daemon.kill()
+        daemon.wait()
+        rig.start_daemon()
+    release.set()
+    rig.idle()
+    rig.telegram.message("again")
+    rig.said("claude-test:\nok")
+    rig.idle()
+    assert [row["id"] for row in rig.rows("sent")] == [1, 2] and [row["id"] for row in rig.rows("replies")] == [2]
+    assert "CANARY-half" not in str(rig.telegram.sent) and not files_with(rig, b"CANARY-half")
+
+
+def test_a_reply_that_cannot_be_recorded_still_reaches_the_owner(rig):
+    """Something else has locked the file, and here a call that will not run has to be logged too."""
+    with closing(sqlite3.connect(rig.home / "data" / "log.db", check_same_thread=False)) as other:
+        def locked(handler):
+            other.execute("BEGIN IMMEDIATE")
+            handler.reply(200, stream((text("The answer."), tool("read_file", path="a")), "max_tokens"),
+                          "text/event-stream")
+        rig.model.replies.append(locked)
+        rig.telegram.message("hello")
+        rig.said("The reply to request 1 could not be written to your records (OperationalError). "
+                 "/export will not have it.")
+        rig.said("claude-test:\nThe answer.")
+        rig.said("Internal error (OperationalError). The task ended.")
+        other.rollback()
+    assert not rig.rows("replies")
+    rig.idle()
+    rig.telegram.message("again")
+    rig.said("claude-test:\nok")
+    assert [row["id"] for row in rig.rows("replies")] == [2]
+
+
+def test_records_from_before_there_were_replies_still_work(rig):
+    talk(rig)
+    old = rig.rows("sent")
+    with closing(sqlite3.connect(rig.home / "data" / "log.db")) as db:
+        db.execute("DROP TABLE replies")
+    rig.restart()
+    rig.telegram.message("hello")
+    rig.model.wait_for_requests(4)
+    rig.idle()
+    assert rig.rows("sent")[:3] == old and rig.daemon.store.request(3) == rig.model.requests[2]
+    assert [row["id"] for row in rig.rows("replies")] == [4]
+
+
+def test_an_export_during_a_task_has_the_request_of_each_reply(tmp_path, monkeypatch):
+    store = Store(tmp_path / "data")
+    run = store._run
+
+    def busy(sql, values=()):
+        rows = run(sql, values)
+        if sql.startswith("SELECT"):  # after each look at a table, the task gets one more reply
+            store.received(store.sent("claude-test", "", {"messages": []}), {"content": [], "stop_reason": "end_turn"})
+        return rows
+    monkeypatch.setattr(store, "_run", busy)
+    for name in ("a", "b"):
+        folder = store.export(name)
+        requests, replies = ([row["id"] for row in json.loads((folder / f"{table}.json").read_text())]
+                             for table in ("sent", "replies"))
+        assert set(replies) <= set(requests)
+    assert replies
 
 
 def files_with(rig, part):
@@ -125,7 +275,7 @@ def test_delete_leaves_nothing_on_this_computer(rig):
     rig.telegram.tap(card["approve"])
     rig.said("Erased. This is a new conversation. Calls and requests count from 1 again")
     assert not files_with(rig, b"CANARY")
-    assert rig.rows() == rig.rows("sent") == []
+    assert rig.rows() == rig.rows("sent") == rig.rows("replies") == []
     assert (rig.workspace / "notes.txt").exists()  # the owner's own files are not records
     rig.telegram.message("fresh")
     rig.model.wait_for_requests(4)
@@ -154,6 +304,25 @@ def test_delete_keeps_an_export(rig):
     rig.telegram.tap(rig.card()["approve"])
     rig.said("Erased.")
     assert {path.name for path in files_with(rig, b"CANARY")} == {"calls.json", "sent.json"}
+
+
+def test_delete_erases_the_journal_that_a_crash_left(rig):
+    """It holds the pages as they were before the change that did not end."""
+    rig.model.will(text("CANARY-reply " * 1000))
+    rig.telegram.message("hello")
+    rig.telegram.wait(lambda item: "CANARY-reply" in (item["document"] or ""))
+    rig.idle()
+    crash = """import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA cache_size = 1")
+db.execute("UPDATE replies SET content = replace(content, 'CANARY', 'changed')")
+os._exit(0)"""
+    subprocess.run([sys.executable, "-c", crash, str(rig.home / "data" / "log.db")], check=True)
+    assert "log.db-journal" in {path.name for path in files_with(rig, b"CANARY-reply")}
+    rig.telegram.message("/delete")
+    rig.telegram.tap(rig.card()["approve"])
+    rig.said("Erased.")
+    assert not files_with(rig, b"CANARY-reply")
 
 
 def test_delete_does_nothing_without_the_owners_yes(rig, monkeypatch):
@@ -201,6 +370,30 @@ def test_nothing_is_recorded_after_a_delete_by_a_request_that_was_stopped(make_r
     release.set()
     time.sleep(3)  # the SDK waits up to two seconds before it tries again
     assert len(rig.model.requests) == 1 and not rig.rows("sent")
+
+
+def test_a_thread_that_was_stopped_records_no_reply_after_a_delete(rig, monkeypatch):
+    """It has the whole reply and does not know of the /stop yet."""
+    ask, release, done = rig.daemon.agent.model._ask, threading.Event(), threading.Event()
+
+    def slow(cancel, request):
+        message = ask(threading.Event(), request)
+        release.wait(30)
+        done.set()
+        return message
+    monkeypatch.setattr(rig.daemon.agent.model, "_ask", slow)
+    rig.model.will(text("CANARY-reply"))
+    rig.telegram.message("hello")
+    rig.model.wait_for_requests(1)
+    rig.telegram.message("/stop")
+    rig.idle()
+    rig.telegram.message("/delete")
+    rig.telegram.tap(rig.card()["approve"])
+    rig.said("Erased.")
+    release.set()
+    assert done.wait(5)
+    time.sleep(0.5)
+    assert not rig.rows("replies") and not files_with(rig, b"CANARY-reply")
 
 
 def test_delete_also_erases_a_request_that_was_just_being_recorded(rig, monkeypatch):

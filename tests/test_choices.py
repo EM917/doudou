@@ -181,7 +181,7 @@ def test_a_cloud_model_under_a_local_name_gets_nothing(make_rig, details):
 def test_the_environment_cannot_send_a_conversation_with_a_cloud_model_elsewhere(make_rig, monkeypatch):
     rig, elsewhere = make_rig(), FakeModel()
     monkeypatch.setenv("ANTHROPIC_BASE_URL", elsewhere.url)
-    real = Model("claude-test", config.load(rig.config_file), None)
+    real = Model("claude-test", config.load(rig.config_file), None, None)
     assert str(real.client.base_url).rstrip("/") == "https://api.anthropic.com" and real.host == "api.anthropic.com"
     rig.start_daemon()  # the rig changes that address in the code, and nothing else can
     rig.telegram.message("private")
@@ -197,7 +197,7 @@ def test_a_local_conversation_does_not_go_through_a_proxy(make_rig, monkeypatch)
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setenv("no_proxy", "")
     c = config.load(rig.config_file)
-    assert Model("ollama/qwen:4b", c, Store(c.data)).ask(threading.Event(), messages=[
+    assert Model("ollama/qwen:4b", c, Store(c.data), None).ask(threading.Event(), messages=[
         {"role": "user", "content": "private"}])
     proxy.close()
     assert len(rig.ollama.requests) == 1 and not proxy.requests

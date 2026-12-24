@@ -8,7 +8,7 @@ What the [README](../README.md#reminders-and-a-morning-report) leaves out.
 
 **A request** goes to the model you have chosen by that time, as if you had sent it, in a new conversation. The card shows the time, the repeat and the whole text. You approve it once, and it can start many times. If you do not answer the cards that it sends you then, they count as denied.
 
-Both run once, daily, from Monday to Friday, or weekly. For a morning report, say: "Every weekday at 8:00, read today.md and tell me what is open and what else I planned for today."
+Both run once, daily, from Monday to Friday, or weekly. For a morning report, say: "Every weekday at 8:00, read today.md and tell me what is open and what else I planned for today." The answer is recorded like every finished reply, so an `/export` has it later too.
 
 There can be 50 plans at most, with 2000 characters each at most.
 

@@ -34,6 +34,6 @@ The search engine may see the search terms. If you approved the question, the se
 
 After a search, find its request with `/sent`. From your files and your conversation, it holds the question and nothing else.
 
-`/log` shows the search terms and the pages that Anthropic reports. If you stop a search or the connection breaks, that report can be missing. If a search ended early, the log gives the reason and not the half answer.
+`/log` shows the search terms and the pages that Anthropic reports. If you stop a search or the connection breaks, that report can be missing. If a search ended early, the log gives the reason and not the half answer. The replies themselves are in `replies.json` after an `/export`.
 
 Tests: [`tests/test_search.py`](../tests/test_search.py).

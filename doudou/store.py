@@ -1,5 +1,5 @@
 """The records on this computer: one row per tool call and one per model request, written before anything happens.
-Before an approved write there is one more, with what it replaces."""
+Before an approved write there is one more, with what it replaces. A reply gets its row when all of it has arrived."""
 import json
 import os
 import sqlite3
@@ -14,7 +14,10 @@ CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, asked REAL NOT NULL, m
 CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL,
     earlier INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS replaced (id INTEGER PRIMARY KEY, path TEXT NOT NULL, sha256 TEXT, content TEXT);
+CREATE TABLE IF NOT EXISTS replies (id INTEGER PRIMARY KEY, at REAL NOT NULL, stop_reason TEXT NOT NULL, usage TEXT,
+    content TEXT NOT NULL);
 """  # replaced: the id is that of the call; without sha256 there was no file, and without content it was not text
+# replies: the id is that of the request in sent; usage holds the API's own token counts, and is empty if it gave none
 
 
 class Store:
@@ -79,12 +82,19 @@ class Store:
 
     def sent(self, model, host, body):
         """Each request repeats the conversation so far. If it starts with all messages of the row before,
-        store only the new ones, and in `earlier` how many were left out."""
+        store only the new ones, and in `earlier` how many were left out. Return the number of the request."""
         messages = body["messages"]
         earlier = len(self.last) if messages[:len(self.last)] == self.last else 0
-        self._run("INSERT INTO sent (at, model, host, earlier, body) VALUES (?, ?, ?, ?, ?)",
-                  (time.time(), model, host, earlier, json.dumps({**body, "messages": messages[earlier:]})))
+        number = self._run("INSERT INTO sent (at, model, host, earlier, body) VALUES (?, ?, ?, ?, ?)",
+                           (time.time(), model, host, earlier, json.dumps({**body, "messages": messages[earlier:]})))[0]
         self.last = messages
+        return number
+
+    def received(self, number, reply):
+        """The whole reply to this request, as the API gave it."""
+        usage = json.dumps(reply["usage"]) if reply.get("usage") else None
+        self._run("INSERT INTO replies (id, at, stop_reason, usage, content) VALUES (?, ?, ?, ?, ?)",
+                  (number, time.time(), reply["stop_reason"], usage, json.dumps(reply["content"], ensure_ascii=False)))
 
     def request(self, number):
         """The whole body of one request, as it was sent, or None."""
@@ -106,10 +116,11 @@ class Store:
         """Write all tables to a new folder with this name as JSON. Return the folder."""
         folder = self.folder / "exports" / name
         folder.mkdir(mode=0o700, parents=True)
-        for table in ("calls", "sent", "replaced"):
+        for table in ("replies", "sent", "replaced", "calls"):  # a task can go on meanwhile: a reply needs its request
             rows = [dict(row) for row in self._run(f"SELECT * FROM {table} ORDER BY id")[1]]
-            with open(os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-                json.dump(rows, file, indent=1)
+            private = os.open(folder / f"{table}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with open(private, "w", encoding="utf-8") as file:
+                json.dump(rows, file, indent=1, ensure_ascii=False)  # so that the owner can read it in any language
         return folder
 
     def clear(self):

@@ -1,4 +1,5 @@
-"""The models the owner trusts. Every request that carries a conversation or a search is recorded before it leaves."""
+"""The models the owner trusts. Every request that carries a conversation or a search is recorded before it leaves,
+and its reply when all of it has arrived."""
 import json
 import threading
 from concurrent import futures
@@ -19,8 +20,8 @@ class RunsElsewhere(Exception):
 
 
 class Model:
-    def __init__(self, name, config, store):
-        self.name, self.local = name, name.startswith(OLLAMA)
+    def __init__(self, name, config, store, tell):
+        self.name, self.local, self.store, self.tell = name, name.startswith(OLLAMA), store, tell
         self.thread = threading.local()
 
         def record(request):  # called for each attempt, in the thread that makes it; if it fails, nothing is sent
@@ -29,7 +30,7 @@ class Model:
                     raise InterruptedError
                 body = json.loads(request.content)
                 if "messages" in body:
-                    store.sent(name, request.url.host, body)
+                    self.thread.number = store.sent(name, request.url.host, body)
 
         # No redirects, no tracing, and for a local model no proxy: each could take a conversation somewhere else.
         http = anthropic.DefaultHttpxClient(event_hooks={"request": [record]}, follow_redirects=False,
@@ -47,15 +48,26 @@ class Model:
         def work():
             self.thread.cancel = cancel
             try:
-                reply.set_result(self._ask(cancel, request))
+                message = self._ask(cancel, request)
+                reply.set_result((message, self.thread.number))  # the last attempt is the one that was answered
             except Exception as error:
                 reply.set_exception(error)
 
         threading.Thread(target=work, daemon=True).start()
         while not cancel.is_set():
             if futures.wait([reply], timeout=0.1).done:
-                return reply.result()
+                return self.arrived(*reply.result())
         return None
+
+    def arrived(self, message, number):
+        """Record a reply and return it. This runs in the thread of the task, and /delete waits for that one."""
+        if message and message.stop_reason:  # without a reason the server broke off, and this is just a piece
+            try:
+                self.store.received(number, message.to_dict(mode="json", warnings=False))
+            except Exception as error:  # a full disk, or a file that something else has locked
+                self.tell(f"The reply to request {number} could not be written to your records "
+                          f"({type(error).__name__}). /export will not have it.")
+        return message
 
     def _ask(self, cancel, request):
         name, extra = self.name.removeprefix(OLLAMA), {}

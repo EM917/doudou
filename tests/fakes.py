@@ -138,16 +138,16 @@ def cited(content, *citations):
 
 
 class FakeModel(Server):
-    """Plays a list of replies. A reply is (blocks, stop_reason), or a function that answers the request itself.
+    """Plays a list of replies. A reply is what stream() takes, or a function that answers the request itself.
     Stands in for Ollama too: `details` is what its /api/show says about a model."""
 
     def __init__(self):
         self.replies, self.requests, self.headers, self.details = [], [], [], {}
         super().__init__()
 
-    def will(self, *blocks, stop=None):
+    def will(self, *blocks, stop=None, usage=None):
         stop = stop or ("tool_use" if blocks[-1]["type"] == "tool_use" else "end_turn")
-        self.replies.append((blocks, stop))
+        self.replies.append((blocks, stop, usage))
 
     def will_fail(self, code, kind, message="test"):
         body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
@@ -174,8 +174,8 @@ class FakeModel(Server):
         return [block for block in self.requests[-1]["messages"][-1]["content"] if block["type"] == "tool_result"]
 
 
-def stream(blocks, stop):
-    """The server-sent events of one Messages API reply."""
+def stream(blocks, stop, final=None):
+    """The server-sent events of one Messages API reply. `final` has the token counts at its end."""
     usage = {"input_tokens": 1, "output_tokens": 1}
     events = [{"type": "message_start", "message": {
         "id": "msg_test", "type": "message", "role": "assistant", "model": "test", "content": [],
@@ -198,6 +198,6 @@ def stream(blocks, stop):
                    *({"type": "content_block_delta", "index": index, "delta": part} for part in [delta, *more] if part),
                    {"type": "content_block_stop", "index": index}]
     if stop:
-        events += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": usage},
-                   {"type": "message_stop"}]
+        events += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                    "usage": final or usage}, {"type": "message_stop"}]
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()

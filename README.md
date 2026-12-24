@@ -2,7 +2,7 @@
 
 Run an agent on your own machine from your phone. No file is changed and no command runs until you approve the exact call.
 
-You write to it in Telegram. It can read and change files in one folder, run commands, search the web and send you reminders. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call and every request to a model is written down on that machine, where you can read it, export it or erase it.
+You write to it in Telegram. It can read and change files in one folder, run commands, search the web and send you reminders. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call, every request to a model and every finished reply is written down on that machine, where you can read it, export it or erase it.
 
 Go to: [what you see on the phone](#what-you-see-on-the-phone), [Quick start](#quick-start), [Limits](#limits).
 
@@ -77,9 +77,9 @@ Each one has tests, and a way to check it by hand.
 
 ### Data ownership
 
-**Promise.** The log, the record of requests and the old versions of files that Doudou replaced are kept in `data/` on your machine. `/export` writes them as JSON to a folder on the computer, not through Telegram. `/delete` erases them after you tap Erase.
+**Promise.** The log, the record of requests and replies, and the old versions of files that Doudou replaced are kept in `data/` on your machine. `/export` writes them as JSON to a folder on the computer, not through Telegram. `/delete` erases them after you tap Erase.
 
-**Check it.** Run `/export` and open the files in `data/exports/`. Run `/delete`, then search the rest of `data/` for something you said: it is in your plans at most. Tests: `tests/test_records.py`, `tests/test_undo.py`.
+**Check it.** Run `/export` and open the files in `data/exports/`: the model's latest answer is at the end of `replies.json`. Run `/delete`, then search the rest of `data/` for something you said: it is in your plans at most. Tests: `tests/test_records.py`, `tests/test_undo.py`.
 
 **Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports, your settings and your plans.
 
@@ -93,9 +93,9 @@ Each one has tests, and a way to check it by hand.
 
 ### Transparency
 
-**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation or a web search to a model is recorded before it leaves, with the model's name and the address it went to.
+**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation or a web search to a model is recorded before it leaves, with the model's name and the address it went to. The reply is recorded when all of it has arrived, with the number of its request, the reason why it ended and the token counts that the API reported.
 
-**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The tests compare the record with what the stand-in model server received: `tests/test_log.py`, `tests/test_records.py`, `tests/test_search.py`.
+**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The replies are in that file and in an `/export`; `/sent` shows the requests alone. The tests compare the record with what the stand-in model server received and sent: `tests/test_log.py`, `tests/test_records.py`, `tests/test_search.py`.
 
 **Limit.** You cannot see what a model provider does with a request after it arrives.
 
@@ -139,7 +139,7 @@ Details and limits: [docs/reminders.md](docs/reminders.md).
 | Your messages and the replies | yes | yes | yes |
 | Commands, file changes, reminders and planned requests | yes | yes, the model wrote them | yes |
 | File contents, command output and web searches | when a card, a reply, `/log` or `/sent` shows them | when the agent gets them; a search question always | yes |
-| The log, the record of requests and the old versions of files | what `/log`, `/sent` and an `/undo` card show | no | yes |
+| The log, the record of requests and replies, and the old versions of files | what `/log`, `/sent` and an `/undo` card show | no | yes |
 | Bot token and API key | the token | the key | yes |
 
 With an `ollama/...` model, the middle column is empty: requests go to Ollama on your machine. A web search [reaches others too](docs/web-search.md#who-else-sees-it). For the Claude API, see [how long Anthropic keeps data](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
@@ -220,7 +220,7 @@ If your copy is from before web search and reminders:
 - Your `config.toml` still works. Without the new settings, web search and plans ask every time, and times are in UTC.
 - To add them, copy the lines from `config.example.toml`. `web_search` and `plan` go below `[tools]`. `timezone` goes above it, like every setting that is not a tool.
 - If Doudou runs in Docker and Ollama listens on another port than 11434, change `compose.yaml` too, as "With Ollama" above says.
-- Your records still work. `/undo` can put back what was changed after the upgrade.
+- Your records still work. `/undo` can put back what was changed after the upgrade, and replies are recorded from then on.
 
 ## How it is built
 
@@ -264,7 +264,7 @@ The Python packages and the Python image are pinned to exact versions, with hash
 
 - One owner, one task at a time, text messages. No voice.
 - The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request.
-- The records get a reply when a later request contains it. So the last one in a conversation, or one that was cut off, is in Telegram alone.
+- A reply that was cut off, by `/stop`, an error or a restart, is not in your records. The phone does not show it either, or says that it broke off. If a finished reply cannot be written down, you still get it on the phone, with a note.
 - If `/undo` brings back a file that was deleted, your user alone can read it. The old permissions are not kept.
 - Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files, from a plain search or from setting a reminder, unless you set `read_file`, `web_search` and `plan` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.

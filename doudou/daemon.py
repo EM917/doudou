@@ -203,8 +203,8 @@ class Daemon:
             self.switch_model(rest)
         elif name == "/delete":
             approval = self.wipe.open(b"delete")
-            self.phone.tell("Erase the log, the record of sent requests, the old versions for /undo and this "
-                            "conversation from the computer?\n"
+            self.phone.tell("Erase the log, the record of requests and replies, the old versions for /undo and "
+                            "this conversation from the computer?\n"
                             "This cannot be undone. It does not touch your workspace, your exports, your plans or "
                             "your tool settings, nor the copies that Telegram and a cloud model's provider hold.",
                             buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
