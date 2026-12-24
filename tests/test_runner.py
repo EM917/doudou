@@ -152,6 +152,20 @@ def test_a_write_changes_one_name_and_keeps_the_mode(folder):
     assert (folder.parent / "outside.txt").read_text() == "outside"
 
 
+def test_nobody_else_can_read_the_draft_of_a_private_file(folder, monkeypatch):
+    (folder / "private").write_text("old")
+    (folder / "private").chmod(0o600)
+    modes, chmod = [], os.fchmod
+
+    def look_first(fd, mode):
+        modes.append(os.fstat(fd).st_mode & 0o777)
+        chmod(fd, mode)
+
+    monkeypatch.setattr(runner.os, "fchmod", look_first)
+    assert write(folder, "private", "new")["ok"]
+    assert modes == [0o600]
+
+
 def test_a_read_only_file_is_not_replaced(folder):
     (folder / "real.txt").chmod(0o444)
     assert write(folder, "real.txt", "new") == {"ok": False, "text": "Failed: Permission denied"}

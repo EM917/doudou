@@ -1,6 +1,8 @@
 """/undo puts an old version back, and does it like any other change: with a new number, a card and an Approve."""
 import json
+import os
 import sqlite3
+import stat
 from contextlib import closing
 
 import pytest
@@ -118,8 +120,26 @@ def test_undo_brings_back_a_file_that_is_gone_and_follows_no_link_to_another_one
     (rig.workspace / "a").unlink()
     (rig.workspace / "link").unlink()
     (rig.workspace / "link").symlink_to("b")
-    assert 'Writes to: "a" (new file)' in undo(rig)[0]["shown"]
+    assert 'Writes to: "a" (new file, ' in undo(rig)[0]["shown"]
     assert (rig.workspace / "a").read_text() == "old a" and (rig.workspace / "b").read_text() == "b"
+
+
+def test_a_file_that_undo_brings_back_is_for_the_owners_user_alone(rig):
+    """The old permissions are not kept, and it may have been private."""
+    note = "readable for your own user alone: the old permissions are not kept"
+    (rig.workspace / "a").write_text("old")
+    (rig.workspace / "a").chmod(0o640)
+    write(rig, "a", "new")
+    assert note not in undo(rig)[0]["shown"]  # the file is there, and keeps what it has
+    assert stat.S_IMODE((rig.workspace / "a").stat().st_mode) == 0o640
+    (rig.workspace / "a").unlink()
+    assert f'\nWrites to: "a" (new file, {note})\n' in undo(rig)[0]["shown"]
+    assert (rig.workspace / "a").read_text() == "new" and stat.S_IMODE((rig.workspace / "a").stat().st_mode) == 0o600
+    start = len(rig.telegram.sent)
+    write(rig, "b", "from the model")
+    assert 'Writes to: "b" (new file)\n' in rig.card(after=start)["shown"]
+    os.close(os.open(rig.workspace / "c", os.O_CREAT, 0o644))  # as any new file: less than 644 if the umask says so
+    assert (rig.workspace / "b").stat().st_mode == (rig.workspace / "c").stat().st_mode
 
 
 def test_it_says_why_a_call_cannot_be_undone(rig):

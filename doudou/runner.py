@@ -64,9 +64,9 @@ def folder_of(root, target, make_folders=False):
         os.close(here)
 
 
-def open_file(here, name, flags=os.O_RDONLY):
+def open_file(here, name, flags=os.O_RDONLY, mode=0o644):
     """Non-blocking, so that a named pipe cannot hang the runner."""
-    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=here)
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode, dir_fd=here)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise Refused("Refused: not a regular file.")
@@ -103,14 +103,16 @@ def current(root, path):
         return expect, None
 
 
-def write_file(root, path, content, expect):
+def write_file(root, path, content, expect, private):
     """To replace a file, write a draft beside it and swap the two in one step: if anything fails, the old file is
-    still whole. If the old file has a second name (a hard link), that one keeps the old content."""
+    still whole. If the old file has a second name (a hard link), that one keeps the old content.
+    With `private`, a new file is for this user alone."""
     target, new, data = resolve(root, path, expect), expect["sha256"] is None, content.encode("utf-8")
     try:
         with folder_of(root, target, make_folders=new) as (here, name):
             draft = name if new else f".doudou-{secrets.token_hex(8)}"
-            with open_file(here, draft, os.O_RDWR | os.O_CREAT | os.O_EXCL) as file:
+            mode = 0o600 if private or not new else 0o644  # a draft gets the mode of the old file below
+            with open_file(here, draft, os.O_RDWR | os.O_CREAT | os.O_EXCL, mode) as file:
                 try:
                     file.write(data)
                     file.flush()
@@ -174,7 +176,8 @@ def execute(root, request, daemon):
             expect, old = current(root, args["path"])
             return {"ok": True, "text": "", "expect": expect, "old": old}
         if tool == "write_file":
-            return {"ok": True, "text": write_file(root, args["path"], args["content"], request["expect"])}
+            private = request.get("private", False)
+            return {"ok": True, "text": write_file(root, args["path"], args["content"], request["expect"], private)}
         if tool == "run_command":
             ok, text = run_command(root, args["command"], daemon)
             return {"ok": ok, "text": text}

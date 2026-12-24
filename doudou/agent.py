@@ -150,7 +150,7 @@ class Agent:
         """Put an old version back. This is a write like any other, but the owner asked for it and not the model."""
         args = {"path": old["path"], "content": old["content"]}
         call = self.store.record(f"/undo {old['id']}", "", "write_file", args)
-        ok, text = self.handle(call, "write_file", args, cancel)
+        ok, text = self.handle(call, "write_file", args, cancel, undo=True)
         if self.store.get("calls", call)["digest"] is None:  # it ended before there was a card
             self.phone.tell(f"#{call} {text}")
         if ok is not False and self.messages:
@@ -161,7 +161,7 @@ class Agent:
         return (name == "web_search" and (holds_address(args["question"]) or self.unasked == MAX_UNASKED)
                 or name == "plan" and args["kind"] == "request")
 
-    def handle(self, call, name, args, cancel):
+    def handle(self, call, name, args, cancel, undo=False):
         """Get a decision for a logged call and run it if allowed. Return whether it worked, and the result."""
         ok, text = False, problem_with(name, args, self.known) or name == "plan" and self.plans.problem(args)
         if text:
@@ -180,10 +180,10 @@ class Agent:
             if name == "plan":  # there was no card, so show it now
                 self.phone.tell(f"#{call} {text}", marked(visible(args["text"])))
         else:
-            ok, text = self.ask_owner(call, name, args, cancel)
+            ok, text = self.ask_owner(call, name, args, cancel, undo)
         return ok, text
 
-    def ask_owner(self, call, name, args, cancel):
+    def ask_owner(self, call, name, args, cancel, undo):
         request, old = {"tool": name, "args": args}, None
         if "path" in args:  # the card names the file that the path leads to, and the runner checks it again
             look = encode(tool="find" if name == "read_file" else "current", args={"path": args["path"]})
@@ -192,6 +192,8 @@ class Agent:
                 self.store.decide(call, "rejected", result=now["text"])
                 return False, now["text"]
             request["expect"], old = now["expect"], now["old"]
+            if undo and request["expect"]["sha256"] is None:  # the file is gone, and it may have been private
+                request["private"] = True
         payload = encode(**request)  # from here on these bytes are shown, approved, checked and sent
         approval = self.gate.open(payload)
         try:
@@ -237,7 +239,8 @@ class Agent:
             if name == "read_file":
                 about, block = f"{about}Reads: {target}\n", "(the file, as it is when you approve)"
             else:
-                state = ("new file" if request["expect"]["sha256"] is None else
+                state = ("new file, readable for your own user alone: the old permissions are not kept"
+                         if "private" in request else "new file" if request["expect"]["sha256"] is None else
                          "replaces a file that is not text" if old is None else "file exists")
                 about, block = f"{about}Writes to: {target} ({state})\n", changes(old, args["content"])
         seen, shown = visible(about), visible(block)
