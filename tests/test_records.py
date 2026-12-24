@@ -1,6 +1,7 @@
 """What is kept on this computer: /sent matches what the model servers got, /export reads back, /delete leaves nothing."""
 import html
 import json
+import os
 import stat
 import threading
 import time
@@ -10,6 +11,7 @@ from conftest import wait_until
 from fakes import STRANGER, text, thinking, tool
 
 from doudou import models
+from doudou.store import Store
 
 
 def talk(rig):
@@ -214,3 +216,10 @@ def test_a_delete_button_approves_no_tool_call(rig, change):
     rig.telegram.tap(card[change])
     wait_until(lambda: any(item["method"] == "answerCallbackQuery" for item in rig.telegram.sent))
     assert rig.rows()[0]["decision"] is None and not (rig.workspace / "canary").exists()
+
+
+def test_a_start_waits_until_the_folder_shows_its_owner(tmp_path, monkeypatch):
+    users = [-1, -1, os.getuid()]  # two looks at which the folder seems to belong to someone else
+    monkeypatch.setattr(os, "getuid", lambda: users.pop(0))
+    Store(tmp_path / "data")
+    assert not users
