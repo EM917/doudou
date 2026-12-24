@@ -18,14 +18,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from fakes import OWNER, FakeModel, FakeTelegram  # noqa: E402
 
-from doudou import config, models  # noqa: E402
+from doudou import config, models, phone  # noqa: E402
 from doudou.daemon import Daemon  # noqa: E402
 from doudou.phone import Phone  # noqa: E402
 
 REPO = Path(__file__).parent.parent
 RUNNER = REPO / "doudou" / "runner.py"
 os.environ["NO_PROXY"] = "127.0.0.1"
-models.RETRIES = 0
+models.RETRIES, phone.PAUSES = 0, ()
 for secret in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"):
     os.environ.pop(secret, None)
 

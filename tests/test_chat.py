@@ -75,9 +75,10 @@ def test_it_says_when_it_starts_and_where_messages_go(rig):
     assert "Doudou started" in rig.said("Model: claude-test\nRequests go to: 127.0.0.1")["text"]
 
 
-def test_an_internal_error_in_a_command_is_reported(rig):
-    rig.telegram.message("/log 99999999999999999999")
-    rig.said("Internal error (OverflowError)")
+def test_an_internal_error_in_a_command_is_reported(rig, monkeypatch):
+    monkeypatch.setattr(rig.daemon.store, "export", None)
+    rig.telegram.message("/export")
+    rig.said("Internal error (TypeError)")
     rig.telegram.message("/log 1")
     rig.said("There is no call 1.")
 
@@ -140,7 +141,7 @@ def test_a_message_during_a_task_does_not_start_another(rig):
     rig.telegram.message("go")
     rig.card()
     rig.telegram.message("and this")
-    rig.said("Still working on your last message.")
+    rig.said("A task is still running, so this was not read. Send it again later, or cancel the task with /stop.")
     assert len(rig.model.requests) == 1
 
 

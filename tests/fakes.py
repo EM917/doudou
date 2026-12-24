@@ -86,8 +86,9 @@ class FakeTelegram(Server):
             self.updates.append({"update_id": len(self.updates) + 1, **update})
             self.changed.notify_all()
 
-    def message(self, text, sender=OWNER, chat=None):
-        self.push(message={"message_id": 1, "from": {"id": sender}, "chat": {"id": chat or sender}, "text": text})
+    def message(self, text, sender=OWNER, chat=None, **more):
+        self.push(message={"message_id": 1, "from": {"id": sender}, "chat": {"id": chat or sender}, "text": text,
+                           **more})
 
     def tap(self, data, sender=OWNER):
         self.push(callback_query={"id": "tap", "from": {"id": sender}, "data": data})

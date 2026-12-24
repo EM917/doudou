@@ -4,7 +4,7 @@ Run an agent on your own machine from your phone. No file is changed and no comm
 
 You stay in control of your agent and your data. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call and every request to a model is written down on that machine, where you can read it, export it or erase it.
 
-**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server. So web search, which needs Claude, has been tested against a stand-in and has not yet done a real search. Reminders and planned requests are newer than the run in Docker: only the tests have tried them, with a clock that the tests set.
+**Status:** v2 is in development. v1 ran on a small VPS and has been shut down. v2 has been tested against stand-ins for Telegram and the model servers. It has also been run in Docker on a Mac with a real local model (`qwen3.5:4b` in Ollama) and the stand-in for Telegram. It has not yet been run with a real bot, with Claude or on a rented server. So web search, which needs Claude, has been tested against a stand-in and has not yet done a real search. `/undo`, reminders and planned requests are newer than the run in Docker: so far they have been tried in the tests alone, with a clock that the tests set.
 
 ## Why
 
@@ -60,7 +60,7 @@ The `|` marks what is quoted from the call, and a message with the model's own w
 |---|---|
 | `/start` | begins a new conversation |
 | `/stop` | cancels the current task and denies anything pending |
-| `/undo`, `/undo 12` | puts back what the last file change replaced, or what call 12 replaced, after you approve |
+| `/undo`, `/undo 12` | puts back the latest old version that is kept, or what call 12 replaced, after you approve |
 | `/log`, `/log 12` | shows the last tool calls, or one in full |
 | `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
 | `/plans`, `/plans off 3` | shows your reminders and planned requests, or removes one |
@@ -77,7 +77,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 **Promise.** The log, the record of requests and the old versions of files that Doudou replaced are kept in `data/` on your machine. `/export` writes them out as JSON. It goes to a folder on the computer, not through Telegram. `/delete` removes them after you tap Erase.
 
-**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. Only your plans are still there. Tests: `tests/test_records.py`, `tests/test_undo.py`.
+**Check it.** Run `/export` and open the files in `data/exports/` (with Docker, the phone shows that folder as `/doudou/data/exports/`). Run `/delete`, then search the rest of `data/` for something you said. You find it in your plans at most. Tests: `tests/test_records.py`, `tests/test_undo.py`.
 
 **Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports, your tool settings and your plans. The plans are in `data/plans.json`, and `/plans off 3` removes one. After `/delete`, `/undo` has nothing to put back. A reply is in the records once a later request contains it. The last one in a conversation, or one that was cut off, is not there; you have it in Telegram. For a web search that ended early, the log gives the reason, not the half answer.
 
@@ -99,7 +99,7 @@ Each one has tests behind it, and a way to check it by hand.
 
 ### User control
 
-**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. A web search whose question holds a web address always waits too, and so does planning a request for a set time. What runs after a tap is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question; for a planned request, the time, the repeat and the text), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
+**Promise.** Writing a file and running a command always wait for your tap. There is no setting that skips it. Planning a request for a set time always waits too, and so does a web search if Doudou sees a web address in the question. What runs after a tap is, byte for byte, what the card showed (for an existing file, as a diff; for a search, the question; for a planned request, the time, the repeat and the text), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. If a call is too long for one message, you get the full text as a file.
 
 Before an approved change replaces a text file, Doudou keeps the old version. `/undo` puts it back. That is a file change like any other: you see on a card what would change, and nothing happens until you tap Approve. You can undo an undo too.
 
@@ -110,7 +110,7 @@ You also set each tool in `config.toml`:
 | read a file | `log`, `ask`, `off` | `log`: runs without asking, and is logged |
 | write a file | `ask`, `off` | `ask` |
 | run a command | `ask`, `off` | `ask` |
-| search the web, with a Claude model | `log`, `ask`, `off` | `log`: searches without asking, and is logged; a question with a web address in it still asks |
+| search the web, with a Claude model | `log`, `ask`, `off` | `log`: searches without asking, and is logged; some questions still ask, see [below](#web-search) |
 | plan a reminder or a request for a set time | `log`, `ask`, `off` | `log`: sets a reminder without asking, and is logged; a request still asks |
 
 The defaults are those in `config.example.toml`. If your `config.toml` has no line for web search or for plans, each one asks.
@@ -125,11 +125,11 @@ The phone can make a tool stricter, never looser. To loosen one you have to be l
 
 In a conversation with a Claude model, the agent can look something up on the web. For that it writes a question, and Doudou sends the question to the same Claude model in a separate request. That request holds the question, today's date and a fixed instruction: no file, nothing else of your conversation, and none of the tools above. Anthropic runs the search. The answer comes back with the search terms and the sources, and `/log` shows them.
 
-A plain question does not ask you first, unless you set `web_search` to `ask`. It cannot open a page: the answer comes from what the search engine returns.
+A plain question is searched without asking you, unless you set `web_search` to `ask`. Without your Approve it cannot open a page: the answer comes from what the search engine returns.
 
-A question with a web address in it always asks, because an address can carry your data to whoever runs that server. You see the whole question on a card. After you tap Approve, Anthropic can also open pages for it, and the answer lists them. When in doubt Doudou asks: `node.js` looks like an address too.
+If Doudou sees a web address in the question, it always asks, because an address can carry your data to whoever runs that server. You see the whole question on a card. After you tap Approve, Anthropic can also open pages for it, and the answer lists them. When in doubt Doudou asks: `node.js` looks like an address too. It does not know every way to write one. But no page is opened without your tap, however the address is written.
 
-- One question can lead to at most five searches and five pages, and the agent can ask several questions for one message of yours. Anthropic charges [$10 per 1000 searches](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool), plus the tokens.
+- One question can lead to at most five searches and five pages. For one message of yours, the agent can search ten questions without a tap, and each one after that asks. Anthropic charges [$10 per 1000 searches](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool), plus the tokens.
 - A page can be wrong, or try to mislead the model. What it says is marked as text from the web, and every later card in that conversation reminds you that such text was read. A file change or a command still waits for your tap.
 - Text planted in a file or on a page can try to get the content of your files into the next question. With `log`, the words of a plain question go to Anthropic, and from there to the search engine, before you see them. Set `ask` if you do not want that. When a card asks, read the whole question. What you approve can also reach the server of a page.
 - A planted text can also try to put file content into a link in a reply. No card asks about that, so look at the address before you tap it.
@@ -140,15 +140,16 @@ Say it in the chat: "Remind me tomorrow at three to call the bank." The phone sh
 
 You can also plan a request: "Every weekday at 8:00, read today.md and tell me what is open and what else I planned for today." Setting one always asks. The card shows the time, the repeat and the whole text. At that time the text goes to the model you have chosen by then, as if you had sent it, in a new conversation. Doudou adds what else is planned for that day. One tap can start a request many times, but each file change and command in it still waits for its own tap, and no answer means no.
 
-A plan runs once, daily, from Monday to Friday, or weekly. `/plans` lists them and `/plans off 3` removes one. `/tools plan off` stops new ones, and nothing that is planned runs while it is off. Set your `timezone` in `config.toml`. Without it, all times are in UTC.
+A plan runs once, daily, from Monday to Friday, or weekly. `/plans` lists them and `/plans off 3` removes one. `/tools plan off` stops new ones, and nothing that is planned runs while it is off. Set your `timezone` in `config.toml`. Without it, plans and the time that the model gets are in UTC. `/log` and `/sent` show the computer's own time.
 
-- The computer has to be on and awake. A plan that was missed comes once when Doudou is back, with the time it was due. A daily one that was missed five times also comes once.
+- The computer has to be on and awake, and its clock has to be right. A plan that was missed comes once when Doudou is back, with the time it was due. A daily one that was missed five times also comes once.
 - If Doudou stops in the moment in which it sends a plan, that one time can be lost. It does not come twice.
+- If Telegram has a problem when a reminder goes out, Doudou tries three more times, over about a minute. After that, this one is lost. If the reminder did arrive and just Telegram's answer got lost, it comes twice.
 - A request costs what a message costs, each time. It waits while another task runs.
-- To know the time, the model gets the date, the time and the name of your time zone with each message.
+- To know the time, the model gets the date, the time and the name of your time zone with each message. If a message waited because the computer slept, the model also gets the time at which you sent it.
 - A planned request goes to the model you have chosen by then, also when a local model wrote it. If that is a cloud model, it also gets the texts of your other plans for the day, but not those that a local model set.
 - Text planted in a file or on a page can talk the model into a misleading reminder. So a reminder names the model that set it, and its text is marked as a quote.
-- There can be 50 plans at most.
+- There can be 50 plans at most, with 2000 characters each at most.
 
 ## Who sees what
 

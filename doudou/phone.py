@@ -10,6 +10,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
+PAUSES = 2, 10, 60  # seconds before each further try to send something
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
 UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
                     "\U00013441\U00013442\U00016fe4\U0001d159\U000e0100-\U000e01ef]|<(?=U\\+)")  # and a fake <U+...>
@@ -108,8 +109,14 @@ class Phone:
 
     @staticmethod
     def _try(call, *args, **options):
-        try:
-            call(*args, **options)
-        except Exception as error:  # say so in the daemon's output and go on
-            print(f"daemon: {error if isinstance(error, TelegramError) else type(error).__name__}",
-                  file=sys.stderr, flush=True)
+        """Try again if Telegram could not be reached or has a problem of its own. If just the answer was lost, the
+        message comes twice. That does less harm than a reminder that never comes."""
+        for pause in (*PAUSES, None):
+            try:
+                return call(*args, **options)
+            except Exception as error:  # say so in the daemon's output and go on
+                known = isinstance(error, TelegramError)
+                print(f"daemon: {error if known else type(error).__name__}", file=sys.stderr, flush=True)
+                if pause is None or not known or 400 <= error.code < 429:  # it would refuse the same message again
+                    return
+            time.sleep(pause)

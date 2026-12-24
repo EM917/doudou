@@ -6,6 +6,7 @@ the runner is in its container.
 """
 import json
 import os
+from contextlib import suppress
 
 from doudou.config import LEVELS, ConfigError
 
@@ -44,8 +45,16 @@ class Choices:
 
 
 def replace_file(path, value):
-    """Write a file for this user alone, and swap it in with one step: a crash leaves the old one or the new one."""
+    """Write a file for this user alone, and swap it in with one step: a crash leaves the old one or the new one.
+    Then wait until the disk has it, so that a power cut does not bring the old one back."""
     draft = path.with_suffix(".new")
-    draft.write_text(json.dumps(value))
+    with open(draft, "w") as file:
+        file.write(json.dumps(value))
+        file.flush()
+        os.fsync(file.fileno())
     draft.chmod(0o600)
     os.replace(draft, path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    with suppress(OSError):  # some file systems cannot do this for a folder
+        os.fsync(folder)
+    os.close(folder)

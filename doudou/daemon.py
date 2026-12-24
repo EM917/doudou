@@ -32,7 +32,7 @@ a set time. /tools shows if reads, other searches and reminders do too. Every to
 
 You can say: remind me tomorrow at three to call the bank.
 
-/undo puts back what the last file change replaced, /undo 12 what call 12 replaced
+/undo puts back the latest old version that is kept, /undo 12 what call 12 replaced
 /log shows the last tool calls, /log 12 shows one in full
 /sent shows the last requests to a model, /sent 12 shows one in full
 /plans shows your reminders and the requests for a set time, /plans off 3 removes one
@@ -128,6 +128,7 @@ class Daemon:
                 self.phone.tell(f"Plan {plan.number}, {plan.rhythm}{overdue}: this request starts now, in a new "
                                 f"conversation.\n{self.where()}", text)
                 self.agent.news = self.plans.note(plan, self.agent.model)
+                self.agent.searched = any(each.web for each in (plan, *self.plans.today(plan)))
                 self.begin(self.agent.run, plan.text)
 
     def handle(self, update):
@@ -146,7 +147,7 @@ class Daemon:
             if "forward_origin" in message:
                 self.phone.tell("Not read: a forwarded message is not your own words. You can paste its text.")
             else:
-                self.command(message.get("text", ""))
+                self.command(message.get("text", ""), message.get("date", 0))
 
     def busy(self):
         return self.task is not None and self.task.is_alive()
@@ -154,8 +155,8 @@ class Daemon:
     def where(self):
         return f"Model: {self.agent.model.name}\nRequests go to: {self.agent.model.host}"
 
-    def command(self, text):
-        name, _, rest = text.strip().partition(" ")
+    def command(self, text, sent):
+        name, _, rest = re.sub(r"\A/undo_", "/undo ", text.strip()).partition(" ")  # a tap on /undo_12 sends that
         rest = rest.strip()
         if name == "/stop":
             self.cancel.set()
@@ -178,7 +179,8 @@ class Daemon:
         elif name == "/export":
             self.phone.tell(f"Written on the computer, and not sent here:\n{self.store.export()}")
         elif self.busy():
-            self.phone.tell("Still working on your last message. /stop cancels it.")
+            self.phone.tell("A task is still running, so this was not read. Send it again later, or cancel the task "
+                            "with /stop.")
         elif name == "/model":
             self.switch_model(rest)
         elif name == "/delete":
@@ -197,6 +199,7 @@ class Daemon:
             self.phone.tell("I can read text messages and these commands: "
                             "/start /undo /log /sent /plans /model /tools /stop /export /delete")
         else:
+            self.agent.news += self.plans.late(sent)
             self.begin(self.agent.run, text)
 
     def begin(self, job, what):
@@ -217,7 +220,8 @@ class Daemon:
 
     def why_no_undo(self, number):
         if not number:
-            return "There is no file change to undo. /delete erases the old versions too."
+            return ("No old version is kept, so there is nothing to put back. A new file has none, and /delete erases "
+                    "them.")
         row = self.store.get("calls", int(number))
         if not row:
             return f"There is no call {number}. /delete erases the calls and the old versions."
@@ -281,7 +285,8 @@ class Daemon:
             return "Still working. Nothing was deleted. Send /stop, then /delete again."
         self.store.clear()
         self.agent.start_over()
-        return "Erased. This is a new conversation."
+        return ("Erased. This is a new conversation. Calls and requests count from 1 again, so a number in an older "
+                "message does not fit any more.")
 
     def work(self, job, what, cancel):
         try:
@@ -310,9 +315,8 @@ class Daemon:
             lines = []
             for row in reversed(self.store.recent("sent")):
                 new = json.loads(row["body"])["messages"]
-                lines.append(f"#{row['id']} {clock(row['at'])} to {row['model']} at {row['host']}: {len(new)} new of "
-                             f"{row['earlier'] + len(new)} messages\n  "
-                             + brief(gist(new)))
+                lines.append(f"#{row['id']} {clock(row['at'])} to {row['model']} at {row['host']}: "
+                             f"{row['earlier'] + len(new)} messages\n  {brief(gist(new))}")
             self.phone.tell("Last requests to a model. /sent and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("sent", int(number)):
@@ -333,14 +337,18 @@ def clock(seconds):
     return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(seconds)) if seconds else "-"
 
 
+# What Doudou puts on top of the owner's words: the time, and sometimes a note. A question to look up has neither.
+ON_TOP = re.compile(r"\A\[\w+, \d{4}-\d\d-\d\d \d\d:\d\d, [^]\n]+\]\n(\[From Doudou: .*?\]\n\n)*", re.DOTALL)
+
+
 def gist(new):
     """What a request added: the owner's words or a question to look up, or the last of some tool results."""
     if not new:
         return "(sent again)"
     if new[-1]["role"] == "assistant":  # a paused search, sent back to be finished
         return "(the search goes on)"
-    last = new[-1]["content"]  # without the line with the time, which the list shows already
-    return re.sub(r"\A\[.*\]\n", "", last) if isinstance(last, str) else last[-1]["content"]
+    last = new[-1]["content"]
+    return ON_TOP.sub("", last) if isinstance(last, str) else last[-1]["content"]
 
 
 def outcome(row):
@@ -365,7 +373,7 @@ def main():
     try:
         config = load(sys.argv[1] if len(sys.argv) == 2 else "config.toml")
         daemon = Daemon(config, Phone(config.telegram_token, config.allowed_user_id))
-    except ConfigError as error:
+    except (ConfigError, OSError) as error:  # OSError: a file that this user cannot open
         sys.exit(str(error))
     daemon.run()
 

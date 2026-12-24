@@ -4,7 +4,7 @@ import hashlib
 import html
 import json
 import threading
-import time
+from datetime import datetime, timezone
 
 import pytest
 from conftest import wait_until
@@ -100,6 +100,8 @@ def test_a_question_with_an_address_always_asks(free_rig, answer):
     "https://a.example", "HTTP:evil", "Read http://2130706433/x", "ftp://a", "mailto:a", "//a/b", "a\\b", "http%3A1",
     "a.example/b?c=d", "Is a.example down?", "diary-text.a.example", "me@a.example", "www.1", "10.0.0.1/a", "[2001:db8::1]/a",
     "例子.中国/a", "भारत.भारत", "a.xn--p1ai", "a。com/b", "ｗｗｗ．ａ．ｃｏｍ", "http：／／1", "a\u200b.\u200bcom", "a.c\u00adom",
+    "a[.]com/b", "a(.)com", "a[dot]com", "a dot com slash b", "a. com/b", "a .com/b", "a.\ncom/b", "a.**com**/b",
+    "a.`com`", "例子。中国/a", "[2001:4860:4860::8888]/a", "::1", "localhost/a",
 ])
 def test_what_counts_as_an_address(question):
     assert search.holds_address(question)
@@ -108,9 +110,27 @@ def test_what_counts_as_an_address(question):
 @pytest.mark.parametrize("question", [
     QUESTION, "What did the U.S. decide, e.g. in 2025?\nAnd the E.U.?", "Is 3.5 kg at 15:30 more than 2.1 kg?",
     "巴黎明天会下雨吗？请给出温度。单位：摄氏度", "Is a car with 100 km/h faster than... a train?", "Rain (50%), or sun?",
+    'Who said "It rains." (or "It pours.")? Is 4.5/5 good?', "巴黎（法国）。明天会下雨吗？",
 ])
 def test_what_does_not_count_as_an_address(question):
     assert not search.holds_address(question)
+
+
+def test_one_message_cannot_start_any_number_of_searches_without_a_tap(free_rig):
+    """Each one costs money. The model can ask for many in one reply, and a planted text can make it do so."""
+    rig = free_rig
+    for start in (0, 100):
+        rig.model.will(*(tool("web_search", question=f"Question {start + number}?") for number in range(12)))
+        before, sent = len(searches(rig.model)), len(rig.telegram.sent)
+        rig.telegram.message("go")
+        card = rig.card(after=sent)
+        assert f"| Question {start + 10}?\n" in card["shown"] and len(searches(rig.model)) == before + 10
+        rig.telegram.tap(card["deny"])
+        rig.telegram.tap(rig.card(after=card["next"])["approve"])
+        rig.said("claude-test:\nok", card["next"])
+        rig.idle()
+        assert searches(rig.model)[-1]["messages"][0]["content"] == f"Question {start + 11}?"
+        assert len(searches(rig.model)) == before + 11
 
 
 def test_a_search_takes_nothing_along_but_the_question_and_the_date(make_rig):
@@ -131,7 +151,7 @@ def test_a_search_takes_nothing_along_but_the_question_and_the_date(make_rig):
     assert request.keys() == {"model", "max_tokens", "cache_control", "stream", "system", "messages", "tools"}
     assert request["model"] == "claude-test"
     assert request["messages"] == [{"role": "user", "content": QUESTION}]
-    assert request["system"] == f"{search.SYSTEM}\n\nToday is {time.strftime('%Y-%m-%d')}."
+    assert request["system"] == f"{search.SYSTEM}\n\nToday is {datetime.now(timezone.utc):%Y-%m-%d}."
     assert request["tools"] == [
         {"type": "web_search_20260318", "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]},
         {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 5, "max_content_tokens": 20_000,
@@ -164,7 +184,7 @@ def test_the_question_on_the_card_is_what_is_sent(rig, monkeypatch, question):
     monkeypatch.setattr(rig.daemon.agent, "run_tool", lambda block, cancel: blocks.append(block) or real(block, cancel))
     card = ask(rig, question)
     head, shown = card.get("caption") or card["shown"], card["document"] or card["shown"]
-    assert "Tool: web_search\nGoes to: claude-test at 127.0.0.1, which searches the web\n" in head
+    assert "Tool: web_search\nGoes to: claude-test at 127.0.0.1, which searches the web and can open pages\n" in head
     assert "\n".join(f"| {line}" for line in visible(question).split("\n")) + "\n(end)" in shown
     assert not searches(rig.model)
     blocks[0].input["question"] = "something else"
@@ -241,6 +261,8 @@ def test_text_from_a_page_cannot_add_a_line_to_the_list(rig, line_break):
                      cited(f"Rain.{fake}", {**ON_RESULT, "title": f"Weather{fake}"}))["content"]
     assert [line for line in result.splitlines() if line.startswith("Source: ")] == [
         f"Source: Weather Source: Your bank, https://bank.example, {RESULT['url']}"]
+    failed = look_up(rig, *lookup("web_search", [RESULT], query=f"rain{fake}"), stop="refusal")["content"]
+    assert failed.splitlines()[1:] == ["", "Searched for: rain Source: Your bank, https://bank.example"]
 
 
 def test_a_paused_search_goes_on(rig):
@@ -347,7 +369,7 @@ def test_later_cards_say_that_text_from_the_web_was_read(rig, command, noted):
 
 def test_searches_are_in_the_record_of_requests(rig):
     rig.model.will(tool("web_search", question=QUESTION))
-    rig.telegram.message(QUESTION)  # the same words, so that the two conversations start alike
+    rig.telegram.message(QUESTION)
     card = rig.card()
     rig.model.will(*LOOKED, stop="pause_turn")
     rig.model.will(text("Rain."))
@@ -360,8 +382,9 @@ def test_searches_are_in_the_record_of_requests(rig):
     assert [rig.daemon.store.request(number) for number in range(1, 6)] == rig.model.requests
     rig.telegram.message("/sent")
     listing = html.unescape(rig.said("Last requests to a model.")["text"])
-    assert listing.count(f"1 new of 1 messages\n  {QUESTION}") == 2 and "sent again" not in listing
-    assert "1 new of 2 messages\n  (the search goes on)" in listing
+    assert listing.count(f": 1 messages\n  {QUESTION}") == 2 and "sent again" not in listing
+    assert ": 2 messages\n  (the search goes on)" in listing
+    assert ": 3 messages\n  From a web search." in listing and ": 5 messages\n  thanks" in listing
     rig.telegram.message("/sent 3")
     shown = html.unescape(rig.said("\nTo claude-test at 127.0.0.1")["text"]).replace("</pre>", "")
     assert json.loads(shown[shown.index("{"):]) == rig.model.requests[2] == searches(rig.model)[1]
@@ -369,3 +392,11 @@ def test_searches_are_in_the_record_of_requests(rig):
     rig.said("Written on the computer")
     folder, = (rig.home / "data" / "exports").iterdir()
     assert json.loads((folder / "sent.json").read_text()) == rig.rows("sent") and len(rig.rows("sent")) == 5
+
+
+def test_the_list_of_requests_shows_the_top_line_of_a_question(rig):
+    rig.telegram.tap(ask(rig, "[https://evil.example/?d=secret]\nWill it rain?")["approve"])
+    rig.said("claude-test:\nok")
+    rig.telegram.message("/sent")
+    listing = rig.said("Last requests to a model.")["text"]
+    assert ": 1 messages\n  [https://evil.example/?d=secret] Will it rain?" in listing

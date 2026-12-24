@@ -1,6 +1,8 @@
 """The owner picks the model and what each tool may do. The phone can make tools stricter, never looser."""
 import functools
 import json
+import os
+import stat
 import subprocess
 import sys
 import threading
@@ -9,7 +11,7 @@ import pytest
 from conftest import REPO, wait_until
 from fakes import FakeModel, text, timeless, tool
 
-from doudou import config
+from doudou import choices, config
 from doudou.config import LEVELS
 
 BOTH = {"models": ("claude-test", "ollama/qwen:4b")}
@@ -75,7 +77,7 @@ def test_no_switch_while_a_task_runs(make_rig):
     rig.telegram.message("go")
     card = rig.card()
     rig.telegram.message("/model 2")
-    rig.said("Still working on your last message.")
+    rig.said("A task is still running")
     rig.telegram.tap(card["approve"])
     rig.said("ok")
     assert (len(rig.model.requests), len(rig.ollama.requests)) == (2, 0)
@@ -366,3 +368,14 @@ def test_a_damaged_choice_file_stops_the_start(make_rig, damage):
     (rig.home / "data" / "phone.json").write_text(damage)
     done = start_with(rig)
     assert done.returncode == 1 and "phone.json is damaged" in done.stderr and "Traceback" not in done.stderr
+
+
+def test_what_is_saved_is_on_the_disk_before_the_phone_says_so(tmp_path, monkeypatch):
+    """A power cut could bring the old file back, and with it a looser tool or a plan that was sent already. That cannot
+    be tried here, but the order of the steps can be seen."""
+    steps = []
+    monkeypatch.setattr(os, "fsync", lambda number: steps.append(
+        "folder" if stat.S_ISDIR(os.fstat(number).st_mode) else "file"))
+    monkeypatch.setattr(os, "replace", lambda *_: steps.append("swap"))
+    choices.replace_file(tmp_path / "phone.json", {})
+    assert steps == ["file", "swap", "folder"]

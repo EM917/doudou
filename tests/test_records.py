@@ -42,8 +42,8 @@ def test_the_sent_command_lists_requests_and_shows_one_in_full(rig):
     talk(rig)
     rig.telegram.message("/sent")
     listing = rig.said("Last requests to a model.")["text"]
-    assert "to claude-test at 127.0.0.1: 1 new of 1 messages\n  CANARY-question" in listing
-    assert "2 new of 3 messages\n  CANARY-file 你好 &lt;U+202E&gt; #9" in listing and "2 new of 5 messages" in listing
+    assert "to claude-test at 127.0.0.1: 1 messages\n  CANARY-question" in listing
+    assert ": 3 messages\n  CANARY-file 你好 &lt;U+202E&gt; #9" in listing and ": 5 messages\n  more" in listing
     rig.telegram.message("/sent 3")
     shown = rig.telegram.wait(lambda item: item["document"])["document"]  # too long for one message
     assert "\nTo claude-test at 127.0.0.1\n" in shown
@@ -112,7 +112,7 @@ def test_delete_leaves_nothing_on_this_computer(rig):
     assert "cannot be undone" in card["text"] and "the copies that Telegram and a cloud model's provider hold" in card["shown"]
     assert files_with(rig, b"CANARY")  # not before the confirmation
     rig.telegram.tap(card["approve"])
-    rig.said("Erased.")
+    rig.said("Erased. This is a new conversation. Calls and requests count from 1 again")
     assert not files_with(rig, b"CANARY")
     assert rig.rows() == rig.rows("sent") == []
     assert (rig.workspace / "notes.txt").exists()  # the owner's own files are not records
@@ -201,7 +201,7 @@ def test_delete_waits_for_the_task_to_end(rig):
     rig.telegram.tap(card["approve"])
     rig.said("Still working. Nothing was deleted.")
     rig.telegram.message("/delete")
-    rig.said("Still working on your last message.")
+    rig.said("A task is still running")
     assert len(rig.rows()) == 1
 
 

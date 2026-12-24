@@ -37,7 +37,7 @@ def test_undo_puts_the_old_version_back_and_can_be_undone(rig):
     notes = rig.workspace / "notes.txt"
     notes.write_text("one\ntwo\n")
     assert write(rig, "notes.txt", "one\n2\n") == (
-        "#1 approved. Wrote 6 bytes to notes.txt.\n/undo 1 puts the old version back.\n/log 1 shows the details.")
+        "#1 approved. Wrote 6 bytes to notes.txt.\n/undo_1 puts the old version back.\n/log 1 shows the details.")
     notes.write_text("one\n2\nadded by the owner\n")
     asked = len(rig.model.requests)
     rig.telegram.message("/undo 1")
@@ -47,10 +47,10 @@ def test_undo_puts_the_old_version_back_and_can_be_undone(rig):
     assert "| -2\n| -added by the owner\n| +two\n" in card["shown"]  # against the file as it is now
     assert notes.read_text() == "one\n2\nadded by the owner\n" and rig.rows()[1]["started"] is None
     rig.telegram.tap(card["approve"])
-    rig.said("#2 approved. Wrote 8 bytes to notes.txt.\n/undo 2 puts the old version back.")
+    rig.said("#2 approved. Wrote 8 bytes to notes.txt.\n/undo_2 puts the old version back.")
     assert notes.read_text() == "one\ntwo\n"
     rig.idle()
-    undo(rig, "/undo #2")
+    undo(rig, "/undo_2")  # Telegram makes a link of this, and a tap sends it. Of "/undo 2" it would send "/undo"
     assert notes.read_text() == "one\n2\nadded by the owner\n"
     assert len(rig.model.requests) == asked  # no model has a part in this
     rig.telegram.message("/log 2")
@@ -126,13 +126,13 @@ def test_it_says_why_a_call_cannot_be_undone(rig):
     (rig.workspace / "a").write_text("old")
     (rig.workspace / "picture").write_bytes(b"\xff\x00")
     rig.telegram.message("/undo")
-    rig.said("There is no file change to undo.")
+    rig.said("No old version is kept, so there is nothing to put back. A new file has none, and /delete erases them.")
     rig.model.will(tool("run_command", command="true"))
     rig.telegram.message("go")
     card = rig.card()
     assert "\nTool: run_command\nA command cannot be undone.\nModel: " in card["shown"]
     rig.telegram.message("/undo")
-    rig.said("Still working on your last message.")
+    rig.said("A task is still running")
     rig.telegram.tap(card["approve"])
     assert "/undo" not in rig.said("#1 approved")["text"]
     rig.idle()
@@ -147,8 +147,12 @@ def test_it_says_why_a_call_cannot_be_undone(rig):
                         (5, "ran before Doudou kept old versions.")):
         rig.telegram.message(f"/undo {number}")
         rig.said(f"#{number} {why}")
-    rig.telegram.message("/undo 9")
-    rig.said("There is no call 9.")
+    for words in ("/undo 9", f"/undo {9 ** 30}", f"/log {9 ** 30}"):
+        start = len(rig.telegram.sent)
+        rig.telegram.message(words)
+        rig.said(f"There is no call {words.split()[1]}.", start)
+    rig.telegram.message(f"/sent {9 ** 30}")
+    rig.said(f"There is no request {9 ** 30}.")
     rig.telegram.message("/undo it")
     rig.said("Write it like this: /undo 12")
     assert len(rig.rows()) == 5
@@ -206,7 +210,7 @@ def test_a_write_with_an_unknown_end_can_be_undone(rig, monkeypatch):
         return lost if json.loads(payload)["tool"] == "write_file" else reply
     monkeypatch.setattr(agent, "call_runner", goes_away)
     (rig.workspace / "a").write_text("old")
-    assert "\n/undo 1 puts the old version back.\n" in write(rig, "a", "new")
+    assert "\n/undo_1 puts the old version back.\n" in write(rig, "a", "new")
     assert rig.model.results()[0]["is_error"]
     undo(rig)
     assert (rig.workspace / "a").read_text() == "old"
@@ -224,6 +228,8 @@ def test_the_model_is_told_that_its_memory_of_the_files_is_old(rig):
         rig.idle()
     said = [message["content"] for message in timeless(rig.model.requests[-1]["messages"]) if message["role"] == "user"]
     assert said[-2:] == [f"{agent.AFTER_UNDO}next", "and then"]
+    rig.telegram.message("/sent")
+    assert "messages\n  next\n" in rig.said("Last requests to a model.")["text"]
     undo(rig)
     rig.telegram.message("/start")
     rig.telegram.message("hello")

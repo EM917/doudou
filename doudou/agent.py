@@ -11,6 +11,7 @@ from doudou.search import holds_address, search
 from doudou.tools import call_runner, problem_with, tools_for
 
 MAX_MODEL_CALLS = 50  # per message from the owner; reads and searches may not ask, so something has to end a loop
+MAX_UNASKED = 10  # searches per message from the owner; they cost money, so each one after that asks
 DIFF_LINES = 4_000  # comparing more can take minutes
 
 SYSTEM = """You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
@@ -58,12 +59,6 @@ def changes(old, new):
 NOT_ASKED = {"read_file": "read, not asked", "web_search": "searched, not asked", "plan": "set, not asked"}
 
 
-def always_asks(name, args):
-    """Whether this call waits for the owner even if the level of its tool is "log"."""
-    return (name == "web_search" and holds_address(args["question"])
-            or name == "plan" and args["kind"] == "request")
-
-
 def words(response):
     return "\n\n".join(block.text for block in response.content if block.type == "text")
 
@@ -88,7 +83,7 @@ class Agent:
         if not self.messages:  # fixed for the whole conversation, for the same reason; handle checks each call
             self.tools = [tool for tool in self.known if self.choices.level(tool["name"]) != "off"]
         self.messages.append({"role": "user", "content": f"[{self.plans.stamp()}]\n{self.news}{text}"})
-        self.news = ""
+        self.news, self.unasked = "", 0
         for _ in range(MAX_MODEL_CALLS):
             response = self.ask_model(cancel)
             if response is None:
@@ -161,6 +156,11 @@ class Agent:
         if ok is not False and self.messages:
             self.news = AFTER_UNDO
 
+    def always_asks(self, name, args):
+        """Whether this call waits for the owner even if the level of its tool is "log"."""
+        return (name == "web_search" and (holds_address(args["question"]) or self.unasked == MAX_UNASKED)
+                or name == "plan" and args["kind"] == "request")
+
     def handle(self, call, name, args, cancel):
         """Get a decision for a logged call and run it if allowed. Return whether it worked, and the result."""
         ok, text = False, problem_with(name, args, self.known) or name == "plan" and self.plans.problem(args)
@@ -172,7 +172,8 @@ class Agent:
         elif self.choices.level(name) == "off":
             self.store.decide(call, "denied: the tool is off")
             text = "The owner turned this tool off. Nothing ran."
-        elif self.choices.level(name) == "log" and not always_asks(name, args):
+        elif self.choices.level(name) == "log" and not self.always_asks(name, args):
+            self.unasked += name == "web_search"
             payload = encode(tool=name, args=args)
             self.store.decide(call, NOT_ASKED[name])
             ok, text = self.execute(call, payload, cancel, approved=False)
@@ -214,7 +215,8 @@ class Agent:
         ok, text = self.execute(call, payload, cancel, approved=True)
         done = {"read_file": "Read.", "web_search": "Answered."}  # not a line of what came back
         summary = done[name] if ok and name in done else text.splitlines()[0]
-        undo = f"/undo {call} puts the old version back.\n" if self.store.old_version(call) else ""
+        # With a "_", because Telegram makes a link of it. Of "/undo 12" the link would be "/undo" alone.
+        undo = f"/undo_{call} puts the old version back.\n" if self.store.old_version(call) else ""
         self.phone.tell(f"#{call} approved. {summary}\n{undo}/log {call} shows the details.")
         return ok, text
 
@@ -224,7 +226,7 @@ class Agent:
         if name == "run_command":
             about, block = "A command cannot be undone.\n", args["command"]
         elif name == "web_search":
-            about = f"Goes to: {self.model.name} at {self.model.host}, which searches the web\n"
+            about = f"Goes to: {self.model.name} at {self.model.host}, which searches the web and can open pages\n"
             if holds_address(args["question"]):
                 about += "It can hold a web address. The server behind an address sees all of that address.\n"
             block = args["question"]
@@ -252,10 +254,11 @@ class Agent:
         self.store.start(call)
         request = json.loads(payload)
         if request["tool"] == "web_search":  # not in the runner, which has no network
-            reply = search(self.model, request["args"]["question"], cancel, approved)
+            today = f"{self.plans.now():%Y-%m-%d}"
+            reply = search(self.model, request["args"]["question"], today, cancel, approved)
             self.searched |= reply["web"]
         elif request["tool"] == "plan":
-            reply = self.plans.add(request["args"], self.model.name)
+            reply = self.plans.add(request["args"], self.model.name, self.searched)
         else:
             reply = call_runner(self.socket, payload, cancel)
         self.store.finish(call, reply["ok"], reply["text"])
