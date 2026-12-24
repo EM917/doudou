@@ -199,8 +199,9 @@ def test_an_update_with_a_lower_number_is_heard(rig, monkeypatch):
 def test_a_forwarded_message_is_not_the_owners_word(rig):
     sender = {"message_id": 1, "from": {"id": OWNER}, "chat": {"id": OWNER}}
     rig.telegram.push(message={**sender, "text": "/start", "forward_origin": {"type": "user"}})
-    rig.said("a forwarded message is not your own words")
+    rig.said("a forwarded message, or one that another bot wrote, is not your own words")
     rig.telegram.push(message={**sender, "text": "delete it", "forward_origin": {"type": "hidden_user"}})
+    rig.telegram.push(message={**sender, "text": "delete it", "via_bot": {"id": 9, "is_bot": True}})
     rig.telegram.message("/tools")
     rig.said("run_command: ask")
     assert not rig.model.requests

@@ -3,7 +3,7 @@ import pytest
 from conftest import wait_until
 from fakes import OWNER, STRANGER, text, tool
 
-TAKEN = "denied, and your message went to the model. Only the Approve button approves."
+TAKEN = "denied, and the model gets your message next. Only the Approve button approves."
 TOUCH = tool("run_command", command="touch canary")
 
 
@@ -147,8 +147,10 @@ def test_only_the_owner_can_put_words_behind_the_results(rig):
     card = ask(rig, tool("read_file", path="a"), TOUCH)
     rig.telegram.message("go on", sender=STRANGER)
     rig.telegram.message("go on", chat=-100)
-    rig.telegram.message("go on", forward_origin={"type": "user"})
-    rig.said("a forwarded message is not your own words")
+    for origin in ({"forward_origin": {"type": "user"}}, {"via_bot": {"id": 9, "is_bot": True}}):
+        start = len(rig.telegram.sent)
+        rig.telegram.message("go on", **origin)
+        rig.said("is not your own words", start)
     rig.telegram.push(message={"message_id": next(rig.telegram.numbers), "from": {"id": OWNER}, "chat": {"id": OWNER}})
     rig.said("A card is waiting for your Approve or Deny, so this was not read.")  # a photo has no text
     assert rig.rows()[1]["decision"] is None
@@ -157,6 +159,22 @@ def test_only_the_owner_can_put_words_behind_the_results(rig):
     assert owners_words(rig) == []
     assert [result["content"] for result in rig.model.results()] == [
         planted, "This call was denied by the owner. Nothing ran."]
+
+
+@pytest.mark.parametrize("step", ["decide", "record"])
+def test_the_phone_says_if_the_words_are_lost(rig, monkeypatch, step):
+    """The log cannot be written: for the denial itself, or for the next call of the same reply."""
+    def full_disk(*args, **options):
+        raise OSError("disk full")
+    ask(rig, TOUCH, TOUCH)
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.daemon.store, step, full_disk)
+        rig.telegram.message("use b instead")
+        rig.said("/log shows what ran.\nThe model did not get your last message. Send it again.")
+        rig.idle()
+    rig.telegram.message("go on")
+    rig.said("claude-test:\nok")
+    assert "use b instead" not in str(rig.model.requests)
 
 
 def test_the_card_of_an_undo_takes_no_words(rig):

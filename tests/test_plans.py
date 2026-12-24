@@ -374,7 +374,7 @@ def test_a_card_of_a_planned_request_can_be_answered_in_words(rig, clock):
     wait_until(lambda: rig.daemon.gate.pending.card == card["number"])
     clock.set("2026-12-24 15:10")
     rig.telegram.message("tomorrow", date=int(clock.now) - 540)
-    rig.said("#2 denied, and your message went to the model.")
+    rig.said("#2 denied, and the model gets your message next.")
     rig.said("claude-test:\nok", start)
     assert rig.model.requests[-1]["messages"][-1]["content"][1]["text"] == (
         "[Thursday, 2026-12-24 15:10, America/Los_Angeles]\n"

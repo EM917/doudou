@@ -488,16 +488,33 @@ def test_a_request_that_still_connects_does_not_leave_after_a_stop(tmp_path, mon
 
 
 def test_delete_waits_for_the_task_to_end(rig):
-    rig.telegram.message("/delete")
-    card = rig.card()
-    rig.model.will(tool("run_command", command="true"))
+    (rig.workspace / "a").write_text("old")
+    rig.model.will(tool("write_file", path="a", content="new"))
     rig.telegram.message("go")
+    card = rig.card()
+    rig.telegram.tap(card["approve"])
+    rig.said("claude-test:\nok")
+    rig.idle()
+    rig.telegram.message("/delete")
+    card = rig.card(after=card["next"])
+    rig.telegram.message("/undo")  # this begins a task without a word that could answer the card
     rig.card(after=card["next"])
     rig.telegram.tap(card["approve"])
     rig.said("Still working. Nothing was deleted.")
     rig.telegram.message("/delete")
     rig.said("A card is waiting for your Approve or Deny, so this was not read.")
-    assert len(rig.rows()) == 1
+    assert len(rig.rows()) == 2
+
+
+def test_a_message_in_place_of_a_tap_takes_the_delete_card_back(rig):
+    rig.telegram.message("/delete")
+    card = rig.card()
+    rig.telegram.message("no, do not erase")
+    rig.said("claude-test:\nok")
+    rig.idle()
+    rig.telegram.tap(card["approve"])
+    rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "already used" in item["text"])
+    assert len(rig.rows("sent")) == 1
 
 
 @pytest.mark.parametrize("change", ["approve", "deny"])

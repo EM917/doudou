@@ -79,6 +79,7 @@ class Agent:
         self.searched = False  # whether text from the web is in this conversation; later cards say so
         self.messages = []  # kept in memory; append-only, because thinking blocks are tied to what came before
         self.news = ""  # goes in front of the owner's next message
+        self.words = ""  # what the owner wrote in place of a tap, until it is in the conversation
 
     def run(self, text, cancel):
         """Work on one message from the owner until the model is done or `cancel` is set."""
@@ -207,8 +208,8 @@ class Agent:
         if reply is NO_RUNNER and not self.told:
             self.told = True
             self.phone.tell("Doudou cannot reach its runner, so no file can be read or changed and no command can run. "
-                            "Is it running on the computer? If it is, the daemon's output there names the error. "
-                            "Then send your message again.")
+                            "Is it running on the computer? The daemon's output there names the error. When that is "
+                            "fixed, send your message again.")
         return reply
 
     def ask_owner(self, call, name, args, cancel, undo):
@@ -237,11 +238,11 @@ class Agent:
         if self.choices.level(name) == "off":  # so did /tools
             self.gate.settle("denied: a tool was turned off")
         decision = self.gate.wait(approval)
+        self.words = approval.words  # ahead of the log: if that cannot be written, Daemon.work says that they are lost
         self.store.decide(call, decision, approval.digest)
         self.phone.remove_buttons(message)
         if not approval.redeem(payload):
-            self.words = approval.words
-            self.phone.tell(f"#{call} denied, and your message went to the model. Only the Approve button approves."
+            self.phone.tell(f"#{call} denied, and the model gets your message next. Only the Approve button approves."
                             if self.words else f"#{call} {decision}. Nothing ran.")
             return False, f"This call was {decision}. Nothing ran."
         if name == "write_file":

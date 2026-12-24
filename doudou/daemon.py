@@ -31,7 +31,7 @@ HELP = """New conversation. Send me a message to start.
 File changes and commands wait for your Approve, and so do a web search that seems to hold a web address and a request \
 for a set time. /tools shows if reads, other searches and reminders do too. Every tool call is logged.
 
-If you write a message while a card waits, that denies the call, and the model gets your message.
+If you write a message while a call of the model waits for your tap, that denies it, and the model gets your message.
 
 You can say: remind me tomorrow at three to call the bank.
 
@@ -154,8 +154,9 @@ class Daemon:
                 self.phone.tell(decision)
             self.phone.answer_tap(tap["id"], decision or "This card was already used or has expired.")
         elif message["chat"]["id"] == self.owner:  # a chat with the bot has the user's own id; a group does not
-            if "forward_origin" in message:
-                self.phone.tell("Not read: a forwarded message is not your own words. You can paste its text.")
+            if "forward_origin" in message or "via_bot" in message:  # via_bot: picked from what another bot offered
+                self.phone.tell("Not read: a forwarded message, or one that another bot wrote, is not your own words. "
+                                "You can paste its text.")
             else:
                 self.command(message.get("text", ""), message.get("date", 0), message["message_id"])
 
@@ -217,6 +218,7 @@ class Daemon:
             self.phone.tell("I can read text messages and these commands: "
                             "/start /undo /log /sent /plans /model /tools /stop /export /delete")
         else:
+            self.wipe.settle("denied by the owner")  # the card of /delete: a message in place of a tap is no Erase
             self.begin(self.agent.run, self.plans.late(sent) + text)
 
     def begin(self, job, what):
@@ -310,7 +312,8 @@ class Daemon:
             job(what, cancel)
         except Exception as error:  # report it and stay up; the gate has already denied what was pending
             report(error)
-            self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.")
+            lost = "\nThe model did not get your last message. Send it again." if self.agent.words else ""
+            self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.{lost}")
 
     def clock(self, seconds):
         return f"{datetime.fromtimestamp(seconds, self.plans.zone):%Y-%m-%d %H:%M:%S %Z}" if seconds else "-"

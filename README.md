@@ -56,6 +56,8 @@ You tap Approve, and the file is written. Then a card asks for `wc -l today.md`.
 #3 denied by the owner. Nothing ran.
 ```
 
+You can also write what you want instead, in place of a tap. That denies the call too, and the model gets your message.
+
 The `|` marks what is quoted from the call, and a message with the model's own words starts with the model's name. So neither can pass for a message from Doudou. Both texts come from a run against the stand-in servers in `tests/`.
 
 | Command | What it does |
@@ -101,7 +103,7 @@ Each one has tests, and a way to check it by hand.
 
 ### User control
 
-**Promise.** Writing a file and running a command always wait for your tap. No setting skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff), and one tap approves one call. Deny, no answer, a restart, or a tap by someone else all mean that nothing runs. A call too long for one message comes as a file with the full text.
+**Promise.** Writing a file and running a command always wait for your tap. No setting skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff), and one tap approves one call. Deny, a message in place of a tap, no answer, a restart, or a tap by someone else all mean that nothing runs. A call too long for one message comes as a file with the full text.
 
 Before an approved change replaces a text file, Doudou keeps the old version. `/undo` puts it back, with a card like any other change. You can undo an undo too.
 
@@ -116,7 +118,7 @@ You set each tool in `config.toml`. With `log` it runs without asking, and is lo
 
 The phone can make a tool stricter, never looser. To loosen one, log in to Doudou's machine, edit `config.toml`, delete `data/phone.json` and restart. That drops all limits set on the phone. The model you chose stays.
 
-**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Let it change a file, send `/undo`, and tap Approve: the old text is back. Tests: `tests/test_approval.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_undo.py`.
+**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Let it change a file, send `/undo`, and tap Approve: the old text is back. Tests: `tests/test_approval.py`, `tests/test_words.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_undo.py`.
 
 **Limit.** An approved command can do anything that [the runner's user](#how-it-is-built) can do, also to Doudou. `/undo` does not take back what it did, and its card says so. Read the card before you tap.
 
@@ -264,13 +266,13 @@ The Python packages and the Python image are pinned to exact versions, with hash
 
 - One owner, one task at a time, text messages. No voice.
 - The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request.
-- A reply that was cut off, by `/stop`, an error or a restart, is not in your records. The phone does not show it either, or says that it broke off. If a finished reply cannot be written down, you still get it on the phone, with a note. One with a broken tool call you get neither way, and the phone says so.
+- A reply that was cut off, by `/stop`, an error or a restart, is not in your records. The phone does not show it either, or says that it broke off. If a finished reply cannot be written down, you still get it on the phone, with a note. One with a broken tool call is neither kept nor shown, and the phone says so.
 - If `/undo` brings back a file that was deleted, your user alone can read it. The old permissions are not kept.
 - Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files, from a plain search or from setting a reminder, unless you set `read_file`, `web_search` and `plan` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
 - Small local models make mistakes. Asked to change one line, `qwen3.5:4b` sometimes wanted to replace the whole file with that line. It is now told to keep the rest, and did so in the tries since then. The card shows what a change would remove, so read it.
 - A command is stopped after two minutes. But it can leave a program running that outlives this limit and `/stop`, or that answers in place of the runner. Then later cards and results are wrong.
-- Forwarded messages are not read, because someone else wrote them.
+- Forwarded messages, and those that another bot wrote for you (Telegram's inline mode), are not read, because they are not your own words.
 
 ## Similar projects
 
