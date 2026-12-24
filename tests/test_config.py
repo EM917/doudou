@@ -59,11 +59,13 @@ def test_a_key_in_the_shell_does_not_replace_the_one_in_the_file(setup, monkeypa
     ({"settings": GOOD.replace("7", "-100")}, "allowed_user_id"),
     ({"settings": GOOD.replace("7", '"7"')}, "allowed_user_id"),
     ({"settings": GOOD.replace("7", "true")}, "allowed_user_id"),
-    ({"settings": GOOD + "allow_all = true\n"}, "unknown setting allow_all"),
+    ({"settings": GOOD + 'time_zone = "UTC"\n'},
+     "unknown setting time_zone. There are: allowed_user_id, models, approval_timeout_seconds, local_only, ollama_url, "
+     "timezone, tools."),
     ({"settings": GOOD.replace("= 5", "= 10000000000")}, "approval_timeout_seconds"),  # more than a timer can hold
     ({"settings": GOOD.replace("claude-m", "qwen3.5:9b")},
-     'models = ["qwen3.5:9b"] is not valid. Write a list of names like "claude-opus-5-6". For a model in Ollama on this '
-     'computer, put ollama/ in front'),
+     'models = ["qwen3.5:9b"] is not valid. Write a list like ["claude-opus-5-6"] or ["claude-opus-5-6", '
+     '"ollama/qwen3.5:9b"]. A name with ollama/ in front is a model in Ollama on this computer.'),
     ({"settings": GOOD.replace("claude-m", "ollama/glm:cloud")}, "One that Ollama runs in its cloud is refused."),
     ({"settings": GOOD + 'timezone = "PST"\n'},
      'timezone = "PST" is not valid. Write a name like "America/Los_Angeles".'),
@@ -78,6 +80,7 @@ def test_a_key_in_the_shell_does_not_replace_the_one_in_the_file(setup, monkeypa
     ({"settings": "allowed_user_id ="}, "config.toml"),
     ({"secrets": "TELEGRAM_BOT_TOKEN=t\n"}, "ANTHROPIC_API_KEY"),
     ({"secrets": "TELEGRAM_BOT_TOKEN=t # my bot\nANTHROPIC_API_KEY=k\n"}, "Set TELEGRAM_BOT_TOKEN in"),
+    ({"secrets": "TELEGRAM_BOT_TOKEN=t\nANTHROPIC_API_KEY=k…\n"}, "Set ANTHROPIC_API_KEY in"),  # no header can hold it
 ])
 def test_a_bad_setup_stops_the_start(setup, bad, said):
     done = subprocess.run([sys.executable, "-m", "doudou.daemon", str(setup(**bad))], cwd=REPO, env={},
@@ -85,9 +88,14 @@ def test_a_bad_setup_stops_the_start(setup, bad, said):
     assert done.returncode == 1 and said in done.stderr and "Traceback" not in done.stderr
 
 
-def test_quotes_around_a_secret_are_taken_off(setup):
-    loaded = config.load(setup(secrets="TELEGRAM_BOT_TOKEN=\"1:t\"\nANTHROPIC_API_KEY = ' k ' \n"))
+@pytest.mark.parametrize("secrets", ["TELEGRAM_BOT_TOKEN=\"1:t\"\nANTHROPIC_API_KEY = ' k ' \n",
+                                     "TELEGRAM_BOT_TOKEN=“1:t”\nexport ANTHROPIC_API_KEY=‘k’\n"])
+def test_quotes_and_export_around_a_secret_are_taken_off(setup, secrets):
+    loaded = config.load(setup(secrets=secrets))
     assert (loaded.telegram_token, loaded.api_key) == ("1:t", "k")
+
+
+def test_an_empty_secret_stops_the_start(setup):
     with pytest.raises(config.ConfigError, match="Set TELEGRAM_BOT_TOKEN in"):
         config.load(setup(secrets="TELEGRAM_BOT_TOKEN=\"\"\nANTHROPIC_API_KEY=k\n"))
 
@@ -106,6 +114,29 @@ def test_in_docker_a_message_names_a_file_as_it_is_on_the_computer(monkeypatch):
             assert stopped.value.code == said
     finally:
         os.umask(before)
+
+
+@pytest.mark.parametrize("name", ["config.toml", "secrets.env"])
+def test_a_folder_in_place_of_a_file_is_named(setup, name):
+    """Docker makes one if the file is missing. The example copied "to it" would end up inside."""
+    file = setup().with_name(name)
+    file.unlink()
+    file.mkdir()
+    with pytest.raises(config.ConfigError, match=f"{name} is a folder. Docker makes one if the file is missing."):
+        config.load(file.with_name("config.toml"))
+
+
+def test_in_docker_ollama_is_on_the_computer_and_not_in_the_container(setup):
+    def load(settings):
+        code = ("import pathlib, sys; real = pathlib.Path.exists\n"
+                "pathlib.Path.exists = lambda path, **more: str(path) == '/.dockerenv' or real(path, **more)\n"
+                "from doudou import config; print(config.load(sys.argv[1]).ollama_url)")
+        return subprocess.run([sys.executable, "-c", code, str(setup(settings))], cwd=REPO, env={},
+                              capture_output=True, text=True, timeout=60)
+    assert load(GOOD).stdout == "http://host.docker.internal:11434\n"
+    assert load(GOOD + 'ollama_url = "http://host.docker.internal:9"\n').stdout == "http://host.docker.internal:9\n"
+    assert ('Write the address of Ollama on this computer, like "http://host.docker.internal:11434".'
+            in load(GOOD + 'ollama_url = "http://127.0.0.1:11434"\n').stderr)
 
 
 def test_a_time_zone_does_not_depend_on_the_system(setup):

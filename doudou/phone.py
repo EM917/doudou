@@ -71,7 +71,9 @@ class Phone:
                     time.sleep(wait)
                     continue
                 raise TelegramError(error.code, answer.get("description", "no description")) from None
-            except Exception as error:  # no network, a timeout, half an answer, or one that is not from Telegram
+            except urllib.error.URLError as error:  # no connection; the reason does not hold the address with the token
+                raise TelegramError(0, error.reason) from None
+            except Exception as error:  # a timeout, half an answer, or one that is not from Telegram
                 raise TelegramError(0, type(error).__name__) from None
 
     def updates(self, offset, wait=50):

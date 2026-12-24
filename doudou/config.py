@@ -20,10 +20,12 @@ NOBODY = 1  # the allowed_user_id of a new setup, whose owner does not know the 
 OLLAMA = "ollama/"  # a model with this prefix runs on this computer; any other goes to the Claude API
 MODEL = re.compile(rf"claude-[\w.-]+|{OLLAMA}[\w./:-]+")
 OLLAMA_CLOUD = re.compile(rf"{OLLAMA}.*[:-]cloud", re.IGNORECASE)  # Ollama sends these on to its own servers
-# host.docker.internal is Docker's name for the computer that a container runs on; elsewhere it can be any other.
 IN_DOCKER = Path("/.dockerenv").exists()
 FOLDER = "/doudou/"  # where compose.yaml puts Doudou's folder in the container
-THIS_COMPUTER = re.compile(r"http://(localhost|127\.0\.0\.1|\[::1\]" + r"|host\.docker\.internal" * IN_DOCKER
+# In a container, 127.0.0.1 is the container itself, and host.docker.internal is Docker's name for the computer that it
+# runs on. Elsewhere that name can be any other computer.
+OLLAMA_URL = f"http://{'host.docker.internal' if IN_DOCKER else '127.0.0.1'}:11434"
+THIS_COMPUTER = re.compile(r"http://(" + (r"host\.docker\.internal" if IN_DOCKER else r"localhost|127\.0\.0\.1|\[::1\]")
                            + r")(:\d+)?/?")
 
 
@@ -40,7 +42,7 @@ class Config:
     telegram_token: str = field(repr=False)
     api_key: str = field(repr=False)  # empty when every model is local
     local_only: bool = False
-    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_url: str = OLLAMA_URL
     timezone: str = "UTC"
     tools: dict = field(default_factory=DEFAULTS.copy)
 
@@ -58,14 +60,13 @@ CHECKS = {  # for each setting, when a value is valid, and what to write in plac
                         "your numeric Telegram user id, or 1 until Doudou prints yours"),
     "models": (lambda value: type(value) is list and value and all(
         type(name) is str and MODEL.fullmatch(name) and not OLLAMA_CLOUD.fullmatch(name) for name in value),
-               'a list of names like "claude-opus-5-6". For a model in Ollama on this computer, put ollama/ in front, '
-               'like "ollama/qwen3.5:9b". One that Ollama runs in its cloud is refused'),
+               'a list like ["claude-opus-5-6"] or ["claude-opus-5-6", "ollama/qwen3.5:9b"]. A name with ollama/ in '
+               'front is a model in Ollama on this computer. One that Ollama runs in its cloud is refused'),
     "approval_timeout_seconds": (lambda value: type(value) is int and 0 < value <= 86_400,
                                  "a number of seconds from 1 to 86400"),
     "local_only": (lambda value: type(value) is bool, "true or false"),
     "ollama_url": (lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
-                   "the address of Ollama on this computer, like "
-                   f'"http://{"host.docker.internal" if IN_DOCKER else "127.0.0.1"}:11434"'),
+                   f'the address of Ollama on this computer, like "{OLLAMA_URL}"'),
     "timezone": (lambda value: type(value) is str and value in zoneinfo.available_timezones(),
                  'a name like "America/Los_Angeles". config.example.toml says where the list is'),
     "tools": (lambda value: type(value) is dict,  # for what is in it, see problem_in
@@ -95,6 +96,9 @@ def outside(text):
 
 
 def read_own_file(path):
+    if path.is_dir():  # copying the example to it would put the example inside
+        raise ConfigError(f"{path} is a folder. Docker makes one if the file is missing. Delete it, and make the file "
+                          "as in step 2 of the Quick start.")
     if path.stat().st_mode & 0o077:
         raise ConfigError(f"Other users can open {path}. Run: chmod 600 {path}")
     return path.read_text(encoding="utf-8")
@@ -102,14 +106,14 @@ def read_own_file(path):
 
 def load(path):
     path = Path(path).resolve()
-    if not path.is_file():
+    if not path.exists():
         raise ConfigError(f"{path} does not exist. Copy config.example.toml to it.")
     try:
         settings = tomllib.loads(read_own_file(path))
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{path}: {error}") from None
     if unknown := settings.keys() - CHECKS.keys():
-        raise ConfigError(f"{path}: unknown setting {', '.join(sorted(unknown))}.")
+        raise ConfigError(f"{path}: unknown setting {', '.join(sorted(unknown))}. There are: {', '.join(CHECKS)}.")
     tools = settings.get("tools", {})
     if type(tools) is dict and (problem := problem_in(tools)):  # now, because a setting that is in there seems missing
         raise ConfigError(f"{path}: {problem}")
@@ -129,10 +133,11 @@ def load(path):
     if secrets_file.exists():
         for line in read_own_file(secrets_file).splitlines():
             name, _, value = line.partition("=")
-            secrets[name.strip()] = value.strip().strip("\"'").strip()  # no token or key has quotes in it
+            name = name.strip().removeprefix("export ").strip()
+            secrets[name] = value.strip().strip("\"'“”‘’").strip()  # no token or key has quotes in it
     # The file comes first: a key in the shell can be there for other work, and belong to somebody else.
     token, key = (secrets.get(name) or os.environ.get(name, "") for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"))
     needed = {"TELEGRAM_BOT_TOKEN": token} | ({"ANTHROPIC_API_KEY": key} if cloud else {})
-    if wrong := [name for name, value in needed.items() if len(value.split()) != 1]:
-        raise ConfigError(f"Set {' and '.join(wrong)} in the environment or in {secrets_file}, with nothing behind it.")
+    if wrong := [name for name, value in needed.items() if len(value.split()) != 1 or not value.isascii()]:
+        raise ConfigError(f"Set {' and '.join(wrong)} in {secrets_file}, as you got it and with nothing behind it.")
     return Config(path.parent, telegram_token=token, api_key=key, **settings)

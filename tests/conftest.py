@@ -18,7 +18,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from fakes import OWNER, FakeModel, FakeTelegram  # noqa: E402
 
-from doudou import config, models, phone  # noqa: E402
+with mock.patch.object(Path, "exists", return_value=False):  # as outside Docker, also if the tests run in a container
+    from doudou import config  # noqa: E402
+from doudou import models, phone  # noqa: E402
 from doudou.daemon import Daemon  # noqa: E402
 from doudou.phone import Phone  # noqa: E402
 

@@ -195,6 +195,7 @@ def serve(workspace, socket_path):
     root = Path(os.path.realpath(workspace))
     if not root.is_dir():
         sys.exit(f"{workspace} is not a folder.")
+    Path(socket_path).parent.mkdir(exist_ok=True)
     Path(socket_path).unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as server:
         before = os.umask(0o177)  # the socket is for this user alone

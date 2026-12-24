@@ -292,3 +292,4 @@ def test_a_telegram_error_does_not_show_the_token():
         raise AssertionError("expected an error")
     except TelegramError as error:
         assert "very-hidden" not in f"{error!r} {error} {error.__cause__!r}"
+        assert "Connection refused" in str(error)  # but the reason: it can be a certificate and not the network

@@ -32,6 +32,16 @@ def test_it_takes_the_workspace_and_the_socket_and_nothing_else(tmp_path, paths)
     assert done.returncode == 1 and "Usage: python runner.py WORKSPACE SOCKET" in done.stderr
 
 
+def test_it_makes_the_folder_for_its_socket(tmp_path):
+    process = subprocess.Popen([sys.executable, str(RUNNER), ".", "run/s"], cwd=tmp_path, env={},
+                               stdout=subprocess.DEVNULL)
+    try:
+        wait_until((tmp_path / "run" / "s").exists)
+    finally:
+        process.kill()
+        process.wait()
+
+
 def test_it_needs_no_project_code():
     names = {node.names[0].name.split(".")[0] if isinstance(node, ast.Import) else node.module.split(".")[0]
              for node in ast.walk(ast.parse(RUNNER.read_text())) if isinstance(node, (ast.Import, ast.ImportFrom))}

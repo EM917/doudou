@@ -19,8 +19,9 @@ approval_timeout_seconds = 300
 # https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 timezone = "UTC"
 
-# Where Ollama listens. It has to be this computer. In Docker, use http://host.docker.internal:11434
-# ollama_url = "http://127.0.0.1:11434"
+# Only if Ollama listens on another port than 11434. It has to be this computer: 127.0.0.1, or host.docker.internal if
+# Doudou runs in Docker.
+# ollama_url = "http://127.0.0.1:11435"
 
 # What each tool may do. The phone can make these stricter, never looser.
 [tools]
