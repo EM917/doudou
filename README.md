@@ -2,137 +2,121 @@
 
 Run an agent on your own machine from your phone. No file is changed and no command runs until you approve the exact call.
 
-You write to it in Telegram. It can read and change files in one folder, run commands, search the web and send you reminders. You choose the model (Claude, or a local one through Ollama), what each tool may do, and where it runs: your own computer, a machine at home or a rented server. Every tool call, every request to a model and every finished reply is written down on that machine, where you can read it, export it or erase it.
+Here the model was asked to remove duplicate photos, and its command took one too many. It ran on a copy, so nothing is gone yet:
 
-Go to: [what you see on the phone](#what-you-see-on-the-phone), [Quick start](#quick-start), [Limits](#limits).
+```
+#4 Keep what #3 changed?
+Your files are still as they were.
+Exit code 0.
+Files: 3 deleted
+Model: claude-opus-5-6 at api.anthropic.com
+No answer in 60 minutes means no.
+| deleted: "photos/beach (1).jpg" (2.31 MB, still in "photos/beach.jpg")
+| deleted: "photos/dinner (1).jpg" (1.87 MB, still in "photos/dinner.jpg")
+| deleted: "photos/lake (1).jpg" (2.14 MB)
+(end)
 
-**Status:** Doudou is in development. The old version ran on a small VPS and has been shut down. This one runs in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). There I have used it from my phone for a web search, a file change that I denied, one that I approved, `/undo` and a reminder. I also planned a morning report, which has not come yet. With a local model (`qwen3.5:4b` in Ollama) it has been run with a stand-in for Telegram, not with the real one. It has not yet been run on a rented server.
+        [ Discard ]   [ Keep, delete 3 ]
+```
+
+The last photo has no other copy in that folder. Tap Discard, and everything is as it was.
+
+Your messages go through Telegram. If you use a model in the cloud, such as Claude, the company behind it gets what the agent reads. (The examples on this page are from a run against the stand-in servers in `tests/`, with scripted replies and the real address put in.)
 
 ## Why
 
-An AI agent can help while you are away from your computer: find a date in your notes, update a list, run a script. For that it needs your files. So it matters who keeps your data and who controls the agent.
+You're out, and something on your computer needs doing: find a date in your notes, tick off a task, clear the duplicates out of a folder. An agent can do that. But it has to read your files, and it can break them. A [2026 study](https://arxiv.org/html/2604.13536v5) went through 290 public reports of AI agents, most of them coding agents, that misused files. For 180 of them the outcome is known, and in 40% of those the harm couldn't be fully repaired.
 
-Large companies now offer such agents. Many of them run in the cloud, on computers that the company manages, as [Meta's Muse does](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/). Your data is kept there. In the setup that Muse launched with, Meta [says](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) it can still access that data when needed to support, secure or operate the service. Meta also describes [a Confidential VM](https://www.meta.com/help/superintelligence/947796291517569/), where it says it cannot see your conversations and files, with a few exceptions.
+Large companies offer such agents now. Many run in the cloud, on computers that the company manages, as [Meta's Muse does](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/). Muse keeps your data there. In the setup it launched with, Meta [says](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) it can still access that data when needed to support, secure or operate the service. Meta also describes [a Confidential VM](https://www.meta.com/help/superintelligence/947796291517569/), where it says it can't see your conversations and files, with a few exceptions. Some agents can work on your own computer too, such as [Claude Duet for Mac](https://support.claude.com/en/articles/18942477-install-and-use-claude-duet-for-mac), but the files it uses are processed on Anthropic's servers.
 
-Doudou runs on a machine you control. It has fewer features than the big products, but you get:
+Doudou runs on your own computer. If you use it with Claude, the files it reads go to Anthropic too. The difference is what you decide and what you can check. With the example settings, a card comes before the agent reads a file that the company hasn't had yet. One folder stays closed to it. And no setting lets a file change or a command through without your tap. With a local model, no AI company gets any of it.
 
-- **Data ownership:** your files and the agent's records are on the machine you choose. You can export or erase the records.
-- **Privacy:** you choose which model gets your data. With a local model, no AI company sees it. Messages pass through Telegram.
-- **Transparency:** every tool call is logged before it runs. You can read the log on your phone.
-- **User control:** you choose the model, the machine and what each tool may do. Every file change and command waits for your tap.
+My old Doudou was Claude Code with Anthropic's Telegram plugin, on a small rented server. It ran with `--dangerously-skip-permissions`, so it never asked. It had rules in `CLAUDE.md`, but nothing enforced them, and it could read its own bot token.
 
-Every AI app I tried also forgot me. So Doudou is told to read `ABOUT.md`, a file you write about yourself and put in the workspace folder, when a conversation starts.
+This one is built around four points. Each has something to try, once Doudou runs ([Quick start](#quick-start)):
 
-The old version ran with `--dangerously-skip-permissions`, so it never asked. Its `CLAUDE.md` rules were a reminder, not a boundary. It could read its own bot token. This one asks, and runs approved commands and file changes in a separate process that is not given the keys.
+- **[Privacy](#privacy):** files in the folder `private/` go to no cloud model and to no command.
+- **[Data Ownership](#data-ownership):** the records, and what the agent knows about you, are files on your machine.
+- **[Transparency](#transparency):** a line above an answer says which files went out for it, and to which company.
+- **[User Control](#user-control):** a command works on a copy. You look at what it changed, then keep it or throw it away.
 
-## What you see on the phone
+You write to it in Telegram. It reads and changes text files in one folder, runs commands, searches the web and sends you reminders. You pick the model, Claude through its API or a local one through Ollama. If you want all of Claude Code on your phone, take Anthropic's [Telegram plugin](https://code.claude.com/docs/en/channels).
 
-You send "I called the bank. Tick it off and count the lines." Reading `today.md` does not ask, by default. Changing it does:
+**Status (24 December 2026):** Doudou is in development. I run it in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). From my phone I've used it for a web search, a file change that I denied, one that I approved, `/undo` and a reminder. The newest parts are the folder `private/`, the card before a file goes out, the line above an answer, and Keep or Discard. So far they've been tested against stand-in servers, not with the real Telegram or a real model. Not tried yet: a planned request that starts by itself, a local model with the real Telegram (`qwen3.5:4b` has run with a stand-in for it), and a rented server.
 
-```
-#2 Approve this call?
-Tool: write_file
-Path: "today.md"
-Writes to: "today.md" (file exists)
-Model: ollama/qwen3.5:9b at 127.0.0.1
-Digest: e23f5b44ce17
-No answer in 300 seconds means no.
-| --- now
-| +++ after
-| @@ -1,4 +1,4 @@
-|  # Today
-| -- [ ] call the bank
-| +- [x] call the bank
-|  - [ ] buy milk
-|  
-(end)
+## Privacy
 
-        [ Approve ]   [ Deny ]
-```
+Put files that no AI company should get into `workspace/private/`. The program refuses to open that folder for a cloud model, whatever the model was told. Commands work on a copy of your files that leaves it out.
 
-You tap Approve, and the file is written. Then a card asks for `wc -l today.md`. You tap Deny:
+For your other files there's a card. With `read_file = "first"`, as in `config.example.toml`, it comes before a file goes to a company for the first time.
+
+You can also do without a cloud model: with `local_only = true`, Doudou won't start if one is in the list. If you use both kinds, a switch begins a new conversation, so the new model doesn't get the old one.
+
+**Try it.** Put a file into `private/` and send "Use read_file on private/pin.txt". Claude has been told that the folder is closed, so it may just say no. If it tries, the phone says, with the number of that call:
 
 ```
-#3 denied by the owner. Nothing ran.
+#1 refused: private/ is closed to claude-opus-5-6. Nothing was read or changed.
 ```
 
-You can also write what you want instead, in place of a tap. That denies the call too, and the model gets your message.
+**Limits.**
 
-The `|` marks what is quoted from the call, and a message with the model's own words starts with the model's name. So neither can pass for a message from Doudou. Both texts come from a run against the stand-in servers in `tests/`.
+- Telegram keeps your messages on its servers, and [bot chats aren't end-to-end encrypted](https://telegram.org/privacy). With a cloud model, its company gets what the agent reads and what commands print.
+- Doudou doesn't know what you paste into the chat, what a hard link outside of `private/` shows, or what a local model wrote somewhere else after your yes.
+- The card covers `read_file`. A command that you approve can print any file in its copy.
+- Your yes for a file holds until a command, `/undo` or a local model changes that file, or you send `/delete`. If you edit it yourself, no new card comes.
+- A link in `private/` closes only that way to a file. If the file itself is somewhere else in the workspace, it's open there.
+- If iCloud, Dropbox or a backup service copies Doudou's folder, that company has your files, `private/` and the records too.
 
-| Command | What it does |
-|---|---|
-| `/start` | begins a new conversation |
-| `/stop` | cancels the current task and denies anything pending |
-| `/undo`, `/undo 12` | puts back the latest old version of a file, or what call 12 replaced, after you approve |
-| `/log`, `/log 12` | shows the last tool calls, or one in full |
-| `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
-| `/plans`, `/plans off 3` | shows your reminders and planned requests, or removes one |
-| `/model`, `/model 2` | shows the models you trust, or switches |
-| `/tools`, `/tools read_file ask` | shows what each tool may do, or makes one stricter |
-| `/export` | writes your records to a folder on the computer |
-| `/delete` | erases your records, after you confirm |
+## Data Ownership
 
-## Four promises
+The log, the requests, the replies and every change you approved are in `data/` on your machine. `/export` writes them as JSON to a folder there, not through Telegram. `/delete` erases them after you tap Erase.
 
-Each one has tests, and a way to check it by hand.
+Doudou doesn't remember past conversations. What it should know about you goes into `ABOUT.md` in the workspace, and it's told to read that when a conversation starts. Write the file yourself, or say "Remember that ..." and approve the line on the card.
 
-### Data ownership
+**Try it.** Send "Remember that I write dates with the day first", and look at the card. Then send `/export` and open `data/exports/` on the computer.
 
-**Promise.** The log, the record of requests and replies, and the old versions of files that Doudou replaced are kept in `data/` on your machine. `/export` writes them as JSON to a folder on the computer, not through Telegram. `/delete` erases them after you tap Erase.
+**Limits.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace, your earlier exports, your settings and your plans. The records aren't encrypted. They hold the old and new contents of what you change, so they grow until `/delete`.
 
-**Check it.** Run `/export` and open the files in `data/exports/`: the model's latest answer is at the end of `replies.json`. Run `/delete`, then search the rest of `data/` for something you said: it is in your plans at most. Tests: `tests/test_records.py`, `tests/test_undo.py`.
+## Transparency
 
-**Limit.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace files, your earlier exports, your settings and your plans.
+Every tool call is logged before it runs. Every request that carries your conversation or a web search is recorded before it leaves, with the model and the address it goes to. A reply is recorded when all of it has arrived, so one that was cut off isn't.
 
-### Privacy
+Doudou writes the line above an answer from that record. The model can't write there, because its words begin below its name:
 
-**Promise.** You decide who sees your data. List local models alone, set `local_only = true`, and no AI company gets your conversation: with a cloud model in the list, Doudou refuses to start. Switching the model starts a new conversation, so a cloud model does not get the one you had with a local model. In Docker, [the daemon](#how-it-is-built) can connect only to Telegram, the Claude API and Ollama on this computer.
+```
+Sent to api.anthropic.com: "today.md". /sent_4
 
-**Check it.** Set `local_only = true` with a `claude-...` model in the list and start Doudou. It stops and names the model. For Docker, see [below](#how-it-is-built). Tests: `tests/test_choices.py`, `tests/test_gateway.py`, `tests/check_containers.sh`.
+claude-opus-5-6:
+Two things are open: the bank and milk.
+```
 
-**Limit.** Telegram keeps your messages on its servers, and [bot chats are not end-to-end encrypted](https://telegram.org/privacy). All models share the workspace, so after a switch the new one can read what the old one wrote.
+**Try it.** Ask "What is open in today.md?", and tap the `/sent_...` link above the answer to see the whole request. Then send `/sent today.md`: it says which company got that file, and when.
 
-### Transparency
+**Limits.**
 
-**Promise.** Every tool call is logged before it runs, then your decision, the result and the times. Every request that carries your conversation or a web search to a model is recorded before it leaves, with the model's name and the address it went to. The reply is recorded when all of it has arrived, with the number of its request and what the API reported: the model that answered, the reason why it ended and the token counts.
+- You can't see what a company does with a request after it arrives.
+- The line names files and commands. Your messages, search questions and the model's own words aren't in it, so no line doesn't mean that nothing was sent. For a command it says "output of #3", not which files that output came from.
+- Each request holds the whole conversation again. The line names a file when it's new.
+- `/sent today.md` goes by name. It doesn't know what a file was called before, or a copy of it.
+- The record isn't signed. Whoever controls the machine can change it.
 
-**Check it.** `/log` and `/sent` on the phone, or open `data/log.db` with `sqlite3`. The replies are in that file and in an `/export`; `/sent` shows the requests alone. The tests compare the record with what the stand-in model server received and sent: `tests/test_log.py`, `tests/test_records.py`, `tests/test_search.py`.
+## User Control
 
-**Limit.** You cannot see what a model provider does with a request after it arrives. If a reply ends in the middle of a tool call, the argument that was not finished is not in the record.
+Every file change and every command waits for your tap, and no setting skips that. A command runs on a copy of one folder, in a container without a network. If it changed something there, a second card lists all of it. You keep all or nothing, and what comes back is what the card listed, byte for byte. The card at the top of this page is such a list.
 
-### User control
+After a Deny, no answer or a restart, nothing runs and nothing is kept. A tap by someone else does nothing. `/undo` takes a whole change back, with a card of its own. If a crash cuts off a change that you approved, Doudou takes it back before it touches any file again. You also set [what each tool may do](#what-each-tool-may-do). The phone can make a tool stricter, never looser.
 
-**Promise.** Writing a file and running a command always wait for your tap. No setting skips it. What runs is, byte for byte, what the card showed (for an existing file, as a diff), and one tap approves one call. Deny, a message in place of a tap, no answer, a restart, or a tap by someone else all mean that nothing runs. A call too long for one message comes as a file with the full text.
+**Try it.** Copy a few photos into `workspace/photos/`, some of them twice, and send "Remove the duplicates in photos/". Tap Discard, or tap Keep and then send `/undo`.
 
-Before an approved change replaces a text file, Doudou keeps the old version. `/undo` puts it back, with a card like any other change. You can undo an undo too.
+**Limits.**
 
-You set each tool in `config.toml`. With `log` it runs without asking, and is logged.
+- If a command starts a script, the first card shows the command, not what's in the script.
+- Discard doesn't take back what a command printed. The model has that.
+- Of a file that isn't text, the card shows the name, the size and a fingerprint of new content.
+- `/undo` works while the files are as that change left them, so undo later changes first. A second `/undo` brings the change back. To go further back, give the number of the call, like `/undo 12`.
+- Doudou can't tell if you've read a card. Read it before you tap.
 
-| Tool | Settings | In `config.example.toml` |
-|---|---|---|
-| read a file | `log`, `ask`, `off` | `log` |
-| write a file, run a command | `ask`, `off` | `ask` |
-| search the web | `log`, `ask`, `off` | `log`, but asks if it sees a web address |
-| plan a reminder or a request | `log`, `ask`, `off` | `log`, but a request asks |
-
-The phone can make a tool stricter, never looser. To loosen one, log in to Doudou's machine, edit `config.toml`, delete `data/phone.json` and restart. That drops all limits set on the phone. The model you chose stays.
-
-**Check it.** Ask for `touch hello.txt`, tap Deny, and look in the workspace folder: no file. `/log` says "denied by the owner, not run". Let it change a file, send `/undo`, and tap Approve: the old text is back. Tests: `tests/test_approval.py`, `tests/test_words.py`, `tests/test_choices.py`, `tests/test_runner.py`, `tests/test_undo.py`.
-
-**Limit.** An approved command can do anything that [the runner's user](#how-it-is-built) can do, also to Doudou. `/undo` does not take back what it did, and its card says so. Read the card before you tap.
-
-## Web search
-
-With a Claude model, the agent can look something up. Its question goes to Anthropic in a separate request, with the date, but with no file and nothing else of your conversation. If Doudou sees a web address in the question, it always asks, because an address can carry your data to whoever runs that server. Doudou can miss one, but without your tap no page is opened.
-
-Costs and limits: [docs/web-search.md](docs/web-search.md).
-
-## Reminders and a morning report
-
-Say "Remind me tomorrow at three to call the bank", and the bot will. You can also plan a request: "Every weekday at 8:00, read today.md and tell me what is open." Planning one always asks, and so does each file change and command in it, every time. The computer has to be on and awake.
-
-Details and limits: [docs/reminders.md](docs/reminders.md).
+More about the copy, Keep and `/undo`: [docs/commands.md](docs/commands.md).
 
 ## Who sees what
 
@@ -141,73 +125,44 @@ Details and limits: [docs/reminders.md](docs/reminders.md).
 | Your messages and the replies | yes | yes | yes |
 | Commands, file changes, reminders and planned requests | yes | yes, the model wrote them | yes |
 | File contents, command output and web searches | when a card, a reply, `/log` or `/sent` shows them | when the agent gets them; a search question always | yes |
-| The log, the record of requests and replies, and the old versions of files | what `/log`, `/sent` and an `/undo` card show | no | yes |
+| Files in `private/` | when a card, `/log`, `/sent`, a reminder or a local model's answer shows them | no | yes |
+| The records | what `/log`, `/sent` and an `/undo` card show | no | yes |
 | Bot token and API key | the token | the key | yes |
 
-With an `ollama/...` model, the middle column is empty: requests go to Ollama on your machine. A web search [reaches others too](docs/web-search.md#who-else-sees-it). For the Claude API, see [how long Anthropic keeps data](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
+With an `ollama/...` model, the middle column is empty, and there's no web search. With Claude, a search [reaches others too](docs/web-search.md#who-else-sees-it). Anthropic says [how long it keeps data from the API](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
 ## Quick start
 
-You need macOS or Linux, a Telegram account, and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). You also need [Docker with Compose](https://docs.docker.com/engine/install/) (Docker 28 or newer), or Python 3.11 or newer to run without it.
+You need macOS or Linux, a Telegram account, [Docker with Compose](https://docs.docker.com/engine/install/) (Docker 28 or newer), and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). A Claude API key is billed by use and is separate from a Claude Pro or Max subscription. For a local model, a rented server or a computer without Docker, read [docs/setup.md](docs/setup.md) too.
 
-1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token. If you want to use a bot that you ran with the old version, send `/revoke` instead and take the new token. Do not reuse the old token: the old agent could read it.
-2. Get the code and make your settings:
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token.
+2. Get the code and make your settings. Pick a folder that iCloud or Dropbox doesn't sync, or that company gets a copy of everything in it.
 
    ```bash
    git clone https://github.com/EM917/doudou && cd doudou
    cp config.example.toml config.toml
    cp secrets.env.example secrets.env
    chmod 600 config.toml secrets.env
-   mkdir -p workspace run data
+   mkdir -p workspace/private run data
    ```
 
-3. Put the token, and the API key if you use Claude, in `secrets.env`. In `config.toml`, list your models and set `timezone`. `allowed_user_id` can stay `1` for now. Doudou plans and shows all times in that zone, and in UTC without that line.
-4. Start it, in one of the ways below.
-5. Send your bot a message. It does not answer yet, but the daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and restart.
+3. Put the token, and the API key if you use Claude, in `secrets.env`. In `config.toml`, list your models and set `timezone`. `allowed_user_id` can stay `1` for now.
+4. Start it:
 
-**With Docker** (recommended). The runner gets no network, no secrets and no view of the log.
+   ```bash
+   echo "DOUDOU_UID=$(id -u)" > .env
+   docker compose up --build
+   ```
 
-```bash
-echo "DOUDOU_UID=$(id -u)" > .env
-docker compose up --build
-```
+   This terminal now shows what Doudou prints. Open a second one in the same folder for the next steps. Later, add `--detach` to keep it running in the background. If a setting is wrong, Docker starts Doudou again and again, and `docker compose logs daemon` says why.
+5. Send your bot a message. It doesn't answer yet, but the daemon prints `dropped an update from user id ...`. Set `allowed_user_id` to that number and, in the second terminal, run `docker compose restart daemon`. Now your phone says "Doudou started".
+6. Try it. Doudou works in the `workspace` folder, so put something there:
 
-Doudou stops when this command ends. Add `--detach` to keep it running in the background.
+   ```bash
+   printf '# Today\n- [ ] call the bank\n- [ ] buy milk\n' > workspace/today.md
+   ```
 
-**On a rented server.** There Doudou can answer all the time, also while your own computer is off. But the hosting company could read the disk, with your files, your records and your keys on it. If you do not want that, use a machine of your own that stays on.
-
-Use Docker, on Linux. Log in as a normal user who [may use Docker](https://docs.docker.com/engine/install/linux-postinstall/), not as root. Do steps 1 to 3 there, and start Doudou in the background:
-
-```bash
-echo "DOUDOU_UID=$(id -u)" > .env
-docker compose up --build --detach
-docker compose logs --follow daemon
-```
-
-- The last command shows what the daemon prints, such as the user id for step 5. After a change in `config.toml`, run `docker compose restart daemon`.
-- Doudou comes back after a crash or a reboot, and tells you so on the phone. What was waiting for your approval is then denied.
-- No port has to be open for it: Doudou asks Telegram for new messages, and nothing calls in.
-- Copy the files it may work on into `workspace/`. It does not see the ones on your computer, and an approved command does not see the rest of the server.
-- A small server has too little memory for most local models.
-- `docker compose down` stops it. Your files, records and settings stay in the folder.
-- Guard the login to the server. Whoever has it can read everything there and loosen the settings, and a user who may use Docker can do what root can.
-
-**Without Docker.** Use two terminals, both in the repo folder:
-
-```bash
-python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requirements.txt
-~/.venvs/doudou/bin/python doudou/runner.py workspace run/runner.sock
-```
-
-```bash
-~/.venvs/doudou/bin/python -m doudou.daemon
-```
-
-If the daemon prints `CERTIFICATE_VERIFY_FAILED` on a Mac, your Python has no list of certificates yet. For Python from python.org, run its `Install Certificates.command` once.
-
-Run like this, an approved command runs as you, with your network. It can read and change any file you can, including `secrets.env`, `config.toml`, the log, the tool settings and your plans. The card is then the one thing in between. The daemon can connect to any host.
-
-**With Ollama.** Pull a model that can use tools and list it as `"ollama/<name>"`. If Ollama listens on another port than 11434, set `ollama_url`, in Docker for example to `"http://host.docker.internal:11435"`, and there also change both numbers at the end of the gateway's `command` in `compose.yaml`. With Docker on Linux, Ollama has to listen on Docker's own address, usually `OLLAMA_HOST=172.17.0.1` ([where to set it](https://docs.ollama.com/faq)). Do not use `0.0.0.0` on a rented server: that can open Ollama to the internet. Ollama's default context is short on most home machines, and [its docs advise 64000 tokens for agents](https://docs.ollama.com/context-length): `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Ollama can also pass requests on to its own cloud models. Doudou refuses those by name and asks Ollama before each request; to switch them off in Ollama itself, set `OLLAMA_NO_CLOUD=1`.
+   Then ask your bot "What is open in today.md?" With Claude, a card comes before `today.md` goes out. After that, send "I called the bank. Tick it off." The card shows the change.
 
 ## Upgrade
 
@@ -216,15 +171,55 @@ git pull
 docker compose up --build --detach
 ```
 
-`docker compose restart` is not enough: it keeps the old image. Without Docker, take the `pip install` line above in place of the second line here, and restart both programs.
+`docker compose restart` isn't enough: it keeps the old image. If your old version had no `first` under `/tools`, it still ran commands on your real files. Then also:
 
-If your copy is from before web search and reminders:
+- To get a card before a file goes to a company for the first time, send `/tools read_file first`. Or set `read_file = "first"` under `[tools]` in `config.toml`, in place of the line that is there, and run `docker compose restart daemon`. Without that, reading works as before.
+- With that card, every file asks once more, also one that went out before the upgrade. If a planned request needs files, ask for them once on that day, or it waits for your tap.
+- If your workspace has a folder named `private`, in any capitals, it closes at once for commands and for cloud models.
+- `/undo` takes back what was changed from this version on. Older versions of files are in `/export`.
+- A folder in the workspace that is a mount of its own can be read, but no longer changed.
+- Without Docker, the model has no commands any more.
 
-- Docker has to be version 28 or newer. There is a third container now, the [gateway](#how-it-is-built).
-- Your `config.toml` still works. Without the new settings, web search and plans ask every time, and times are in UTC.
-- To add them, copy the lines from `config.example.toml`. `web_search` and `plan` go below `[tools]`. `timezone` goes above it, like every setting that is not a tool.
-- If Doudou runs in Docker and Ollama listens on another port than 11434, change `compose.yaml` too, as "With Ollama" above says.
-- Your records still work. `/undo` can put back what was changed after the upgrade, and replies are recorded from then on.
+If it's from before web search and reminders, you need Docker 28 or newer, and the settings `web_search`, `plan` and `timezone` are new.
+
+## Commands on the phone
+
+| Command | What it does |
+|---|---|
+| `/start` | begins a new conversation |
+| `/stop` | cancels the current task and denies anything pending |
+| `/undo`, `/undo 12` | takes back the latest change, or that of call 12, after you approve |
+| `/log`, `/log 12` | shows the last tool calls, or one in full |
+| `/sent`, `/sent 12` | shows the last requests to a model, or one in full |
+| `/sent today.md` | says where that file went, by the record |
+| `/plans`, `/plans off 3` | shows your reminders and planned requests, or removes one |
+| `/model`, `/model 2` | shows the models you trust, or switches |
+| `/tools`, `/tools read_file ask` | shows what each tool may do, or makes one stricter |
+| `/export` | writes your records to a folder on the computer |
+| `/delete` | erases your records, after you confirm |
+
+A message in place of a tap on Approve or Deny denies the call, and the model gets your words. The cards of Keep and `/undo` take no words and wait for your tap, a Keep card for an hour at most. On any card, no button counts in the first two seconds, so a double tap can't answer the next one.
+
+## What each tool may do
+
+You set each tool in `config.toml`. With `log` it runs without asking, and is logged.
+
+| Tool | Settings | In `config.example.toml` |
+|---|---|---|
+| read a file | `log`, `first`, `ask`, `off` | `first`: asks before a company gets a file for the first time |
+| write a file, run a command | `ask`, `off` | `ask` |
+| search the web | `log`, `ask`, `off` | `log`, but asks if it sees a web address |
+| plan a reminder or a request | `log`, `ask`, `off` | `log`, but a request asks |
+
+If writing is off, a command still runs and prints, but nothing that it changes can be kept. To loosen a tool, edit `config.toml` on Doudou's machine, delete `data/phone.json` and restart. That drops all limits set on the phone.
+
+## Web search
+
+With a Claude model, the agent can look something up. Its question goes to Anthropic in a request of its own, without a file and without the rest of your conversation. But the model writes that question, so words from your files can end up in it. With `log`, a plain question goes out before you see it; `ask` shows you each one. Costs and limits: [docs/web-search.md](docs/web-search.md).
+
+## Reminders and a morning report
+
+Say "Remind me tomorrow at three to call the bank", and the bot will. You can also plan a request: "Every weekday at 8:00, read today.md and tell me what is open." Planning one always asks, and so does each file change and command in it, every time. The computer has to be on and awake. Details and limits: [docs/reminders.md](docs/reminders.md).
 
 ## How it is built
 
@@ -234,61 +229,70 @@ phone, Telegram
       v
 +-- your machine ---------------------------------------------+
 |  daemon: secrets, records, approvals, plans                 | ---> the model you chose
-|      |  passes on reads, approved changes and commands      |      (Claude, or Ollama here)
+|      |  passes on reads and approved calls                  |      (Claude, or Ollama here)
 |      v                                                      |
-|  runner: the workspace folder; no secrets, and no network   |
-|          when it runs in its container                      |
+|  runner: the workspace folder; no secrets, no network       |
+|      |  copies a folder, and compares the copy afterwards   |
+|      v                                                      |
+|  shell: one command on that copy; no real file, no secrets, |
+|         no network                                          |
 +-------------------------------------------------------------+
 ```
 
-In Docker there is a third container, the gateway. The daemon has no other way out, and the gateway connects it only to the addresses listed in `compose.yaml`. It has no secrets. It cannot read what goes to Telegram and Claude, because the daemon encrypts that for them. What goes to Ollama it could read.
+In Docker each has a container of its own. The shell leaves after each command, and Docker starts a clean one. They share a kernel, so this isn't as strict as separate computers.
 
-To check it, run this while Doudou runs. It ends with `403 Forbidden`, and `docker compose logs gateway` names the host:
+A fourth container, the gateway, is the daemon's one way out. It connects the daemon to the addresses listed in `compose.yaml`: Telegram, the Claude API and Ollama on this computer. It has no secrets, and what goes to Telegram and Claude passes through it encrypted. To check it, run this while Doudou runs. It ends with `403 Forbidden`:
 
 ```bash
 docker compose exec daemon python -c 'from urllib.request import urlopen; urlopen("https://example.com")'
 ```
 
-A bad package in the daemon could still send data out through Telegram, the Claude API or Ollama, which can connect to other hosts to fetch a model.
+A bad package in the daemon could still send data out through Telegram, the Claude API or Ollama.
 
-The program is in `doudou/`, small enough for one person to read in one go. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files) and `search.py` (what a web search sends).
+The program is in `doudou/`, about 3,200 lines of Python. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files), `changes.py` (what a card says about them) and `search.py` (what a web search sends).
 
 ## Tests
 
 ```bash
+python3 -m venv ~/.venvs/doudou && ~/.venvs/doudou/bin/pip install -r requirements.txt
 ~/.venvs/doudou/bin/pip install pytest
 ~/.venvs/doudou/bin/python -m pytest tests
 ```
 
-They run the real daemon and a real runner between a fake Telegram and fake model servers on localhost. `tests/check_containers.sh` checks the container setup and needs Docker.
+They run the real daemon and runner between a fake Telegram and fake model servers. They don't show how well a model does its job. `tests/check_containers.sh` checks the container setup and needs Docker.
 
-The Python packages and the Python image are pinned to exact versions, with hashes. So updates, security fixes too, come only when someone updates the lists and runs the tests. To do that, run the command at the top of `requirements.txt` with `--upgrade` added (it needs [uv](https://docs.astral.sh/uv/)), and copy the digest that `docker buildx imagetools inspect python:3.13-slim --format '{{.Manifest.Digest}}'` prints into the `Dockerfile`.
+The packages and the Python image are pinned, with hashes. So not even a security fix comes in until someone [changes the pinned versions](docs/setup.md#update-the-pinned-versions).
 
 ## Limits
 
-- One owner, one task at a time, text messages. No voice.
-- The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request.
-- A reply that was cut off, by `/stop`, an error or a restart, is not in your records. The phone does not show it either, or says that it broke off. If a finished reply cannot be written down, you still get it on the phone, with a note. One with a broken tool call is neither kept nor shown, and the phone says so.
-- If `/undo` brings back a file that was deleted, your user alone can read it. The old permissions are not kept.
-- Text in a file, in command output or from the web can try to talk the model into something. The gate stops what follows from becoming a change or a command that you did not approve. It does not stop the model from reading more files, from a plain search or from setting a reminder, unless you set `read_file`, `web_search` and `plan` to `ask`.
-- Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on two-step verification there.
-- Small local models make mistakes. Asked to change one line, `qwen3.5:4b` sometimes wanted to replace the whole file with that line. It is now told to keep the rest, and did so in the tries since then. The card shows what a change would remove, so read it.
-- A command is stopped after two minutes. But it can leave a program running that outlives this limit and `/stop`, or that answers in place of the runner. Then later cards and results are wrong.
-- Forwarded messages, and those that another bot wrote for you (Telegram's inline mode), are not read, because they are not your own words.
+These come on top of the ones beside the four points.
+
+- One owner, one task at a time, text messages. No voice. While a Keep card waits, Doudou takes no other request, but reminders come.
+- It reads text files, so no PDFs and photos, and it doesn't take files from the phone.
+- A command has Python 3.13 and the basic tools of Debian. It can't use the network, install anything or leave a program running, and it's stopped after two minutes. Links, `.git` and names of more than 255 bytes aren't in its copy. On a busy computer it can wait minutes for its fresh container.
+- **Room for a command.** Its copy is in memory and takes about 200 MB and 24,000 files and folders. What a command changes can hold 30 MB, old and new contents together, without moved files and deleted duplicates. To make more room for the copy, raise `size` and `nr_inodes` of the volume `copy` at the end of `compose.yaml`. The note there has the steps. If you go far beyond that, raise `mem_limit` of `runner` and `shell` too.
+- Never let two runners work on one workspace, such as one in Docker and one without. One can take back what the other is still changing.
+- The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request. A long one isn't shortened. At some point you get an error, and send `/start`.
+- Text in a file, in command output or from the web can try to talk the model into something. No change and no command follows from that without your tap. But a plain search, a reminder, or a read of a file that this company had before can, unless you set `web_search`, `plan` and `read_file` to `ask`.
+- Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on its two-step verification.
+- Small local models make mistakes. Asked to change one line in a small file, `qwen3.5:4b` kept the rest in 4 of 6 tries, and in 12 of 12 after two more sentences in the prompt. That's a small sample, and the prompt has changed since. The card shows what a change would remove.
+- Forwarded messages, and those that another bot wrote for you, aren't read. They aren't your own words.
 
 ## Similar projects
 
-Asking for approval on a phone is not new. These do more than Doudou, and may suit you better:
+Other projects do these things too, and most do more:
 
 - [OpenClaw](https://github.com/openclaw/openclaw) is a large assistant with many channels and local models. It has [approvals for commands](https://docs.openclaw.ai/tools/exec-approvals), also through Telegram; asking is off by default.
-- [Wirken](https://github.com/gebruder/wirken) logs each tool call in a hash-chained log before it runs, runs shell commands in a container without network, and works with Ollama and many chat apps.
-- [AgentVault](https://github.com/aashish254/agentvault) wraps an agent you already use, such as Claude Code. It has phone approvals, a signed log you can verify and a network proxy.
-- Anthropic's [Telegram plugin for Claude Code](https://code.claude.com/docs/en/channels) sends permission prompts to your phone, and gives you all of Claude Code.
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent) is a large assistant for many chat apps and models. Its approvals can be switched off. A plugin, [Sluice](https://github.com/orjinameh/Airlock), runs commands on a copy and lets you apply or discard the changes from the chat. [try](https://github.com/binpash/try) does that in a Linux terminal, without an agent.
+- [Talixio](https://github.com/fredolier/talixio-ai-assistant) shows under each answer in its web app what went to which service, and has spaces that a cloud model can't read.
+- [Wirken](https://github.com/gebruder/wirken) has a hash-chained log and runs commands in a container without network. File changes in its folder don't ask, but it [can put back](https://github.com/gebruder/wirken/blob/main/docs/permissions-and-identity.md) what a command changed, from the terminal.
+- [AgentVault](https://github.com/aashish254/agentvault) wraps an agent you already use, such as Claude Code, with phone approvals, a signed log and a network proxy.
+- Anthropic's [Telegram plugin for Claude Code](https://code.claude.com/docs/en/channels) sends its permission prompts to your phone.
 
-Doudou has fewer features than any of them, and its log is not hash-chained or signed. What it offers instead is size: one person can read all of it, and each promise above names its tests.
+What Doudou has in return: no setting lets it change a file or run a command without your tap, and it's small enough to read before you trust it.
 
 ## The old version
 
-Its scripts are in [`v1/`](v1/), with the issues found in them. The fixes came after the shutdown and never ran on a server.
+Its scripts are in [`v1/`](v1/), with the issues found in them. The fixes came after the shutdown and never ran on a server. If you ran it, send `/revoke` to @BotFather and use the new token here: the old agent could read its token.
 
 MIT License. See [LICENSE](LICENSE).
