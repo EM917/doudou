@@ -6,11 +6,14 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # it takes about six. Without a limit, a test that hangs would run for six hours
     strategy:
       matrix:
         python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # one test runs the runner of an older version, from the history
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -20,6 +23,7 @@ jobs:
 
   containers:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: tests/check_containers.sh
