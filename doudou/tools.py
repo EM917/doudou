@@ -1,7 +1,13 @@
-"""The five tools: what the model is told about them, the input check, and the call to the runner."""
+"""The tools: what the model is told about them, the input check, and the call to the runner."""
 import json
 import socket
 import sys
+import time
+
+from doudou import config
+
+COMMAND_BYTES = 131_071  # most that Linux takes for one argument
+RUNNER_SECONDS = 15  # how long to try to reach the runner. Docker starts it again in less, if it ended
 
 
 def _tool(name, description, **arguments):
@@ -16,15 +22,22 @@ TOOLS = [
     _tool("read_file", "Read a text file in the workspace. Long files are cut, with a note.", path=PATH),
     _tool("write_file", "Write a whole text file in the workspace, replacing what is there and creating missing "
           "folders. The owner sees a diff and must approve it.", path=PATH, content="The complete new content."),
-    _tool("run_command", "Run one shell command in the workspace with /bin/sh. There is no input and a time limit of "
-          "two minutes. The owner sees the exact command and must approve it.", command="The shell command."),
+    _tool("run_command", "Run one shell command with /bin/sh on a copy of a folder. The owner sees the command and "
+          "must approve it. If it changed files in the copy, the owner sees all changes and keeps all or none of "
+          "them; until then the workspace is as before, and the next command starts from the workspace again. So put "
+          "all steps of one job into one command, and test the result in it. It has Python 3.13 and the usual small "
+          "tools of Debian, but no git, no network and no input, and it is ended after two minutes. The copy has no "
+          "links, no .git and no private/, and links are not kept.",
+          command="The shell command. It starts at the top of the workspace, so paths are as for read_file.",
+          folder="The folder that it needs, like notes, or . for the whole workspace. It sees nothing outside of it."),
     _tool("web_search", "Look something up on the web, or read a public page whose address is in the question. What "
           "does the search sees only this question: no file, and nothing of this conversation. Leave private details "
           "out. The owner must approve a question with a web address in it, so put one in only to have that page read.",
           question="A question that stands on its own."),
     _tool("plan", "Set a reminder or a request for later, when the owner asks for one. A message is sent to the owner "
           "at that time as it is, and no model runs. A request goes to the model at that time as if the owner had sent "
-          "it, in a new conversation, so write one that stands on its own. The owner must approve a request.",
+          "it, in a new conversation, so write one that stands on its own. First read each file that the request will "
+          "need, so that no card waits for the owner at that time. The owner must approve a request.",
           at="The time on the owner's clock, like 2026-12-24 15:00. If it repeats, the time to begin.",
           repeat="once, daily, weekdays (Monday to Friday) or weekly.", kind="message or request.",
           text="The text of the message or the request."),
@@ -32,8 +45,10 @@ TOOLS = [
 
 
 def tools_for(model):
-    """A search goes to Anthropic, so a conversation with a local model has none."""
-    return [tool for tool in TOOLS if not (model.local and tool["name"] == "web_search")]
+    """A search goes to Anthropic, so a conversation with a local model has none. Without Docker there is no place
+    where a command could do no harm, so then there are none."""
+    return [tool for tool in TOOLS if not (model.local and tool["name"] == "web_search"
+                                           or tool["name"] == "run_command" and not config.IN_DOCKER)]
 
 
 def problem_with(name, args, tools):
@@ -45,6 +60,10 @@ def problem_with(name, args, tools):
         return f"{name} takes exactly these arguments: {', '.join(schema['required'])}."
     if not all(isinstance(value, str) for value in args.values()):
         return f"Every argument of {name} must be a string."
+    if name == "run_command" and "\0" in args["command"]:
+        return "The command holds a NUL character, and the shell takes none."
+    if name == "run_command" and len(args["command"].encode()) > COMMAND_BYTES:
+        return f"The command is too long. It can have {COMMAND_BYTES} bytes at most. Use write_file for a large text."
     return None
 
 
@@ -57,11 +76,15 @@ def call_runner(path, payload, cancel):
     if cancel.is_set():
         return {"ok": False, "text": "Stopped by the owner. Nothing ran."}
     with socket.socket(socket.AF_UNIX) as runner:
-        try:
-            runner.connect(str(path))
-        except OSError as error:  # it can run and still be out of reach, because the path of a socket has a limit
-            print(f"daemon: cannot reach the runner at {path}: {error}", file=sys.stderr, flush=True)
-            return NO_RUNNER
+        end = time.monotonic() + RUNNER_SECONDS
+        while True:
+            try:
+                runner.connect(str(path))
+                break
+            except OSError as error:  # it can run and still be out of reach, because the path of a socket has a limit
+                if time.monotonic() > end or cancel.wait(0.2):
+                    print(f"daemon: cannot reach the runner at {path}: {error}", file=sys.stderr, flush=True)
+                    return NO_RUNNER
         try:
             runner.sendall(payload + b"\n")
             runner.settimeout(0.2)

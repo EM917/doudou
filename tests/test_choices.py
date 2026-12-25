@@ -79,7 +79,7 @@ def test_no_switch_while_a_task_runs(make_rig):
     rig.telegram.message("go")
     card = rig.card()
     rig.telegram.message("/model 2")
-    rig.said("A card is waiting for your Approve or Deny, so this was not read.")
+    rig.said("A card is waiting for your tap, so this was not read.")
     rig.telegram.tap(card["approve"])
     rig.said("ok")
     assert (len(rig.model.requests), len(rig.ollama.requests)) == (2, 0)
@@ -276,7 +276,8 @@ def test_a_read_card_names_the_real_file_and_a_link_swapped_in_later_is_not_foll
     (rig.workspace / "readme").symlink_to("diary.txt")
     rig.telegram.tap(second["approve"])
     rig.said("ok")
-    assert "the file changed after the card was shown" in rig.model.results()[1]["content"]
+    assert rig.model.results()[1]["content"] == (
+        'Refused: the workspace is not as the card showed it. Nothing was read or changed. See "readme"')
 
 
 @pytest.mark.parametrize("name, args", [("read_file", {"path": "a"}), ("write_file", {"path": "a", "content": "x"}),
@@ -289,10 +290,10 @@ def test_a_tool_that_is_off_is_not_offered_and_does_not_run(make_rig, name, args
     rig.model.will(tool(name, **args))
     rig.telegram.message("go")
     rig.said("ok")
-    assert name not in [offered["name"] for offered in rig.model.requests[0]["tools"]]
-    assert len(rig.model.requests[0]["tools"]) == 4 and len(rig.model.requests) == 2
+    assert {offered["name"] for offered in rig.model.requests[0]["tools"]} == set(LEVELS) - {name}
+    assert len(rig.model.requests) == 2
     assert rig.rows()[0]["decision"] == "denied: the tool is off" and rig.rows()[0]["started"] is None
-    assert rig.model.results()[0]["is_error"] and not any(rig.workspace.iterdir())
+    assert rig.model.results()[0]["is_error"] and not any(rig.workspace.iterdir()) and not rig.commands
     assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
 
 
@@ -315,7 +316,7 @@ def test_turning_a_tool_off_works_at_once_and_denies_a_waiting_card(rig):
     rig.telegram.tap(card["approve"])
     rig.said("ok")
     assert [row["decision"] for row in rig.rows()] == ["denied: a tool was turned off", "denied: the tool is off"]
-    assert not (rig.workspace / "canary").exists()
+    assert not rig.commands
     rig.idle()
     rig.telegram.message("next")
     rig.model.wait_for_requests(4)
@@ -328,16 +329,44 @@ def test_turning_a_tool_off_works_at_once_and_denies_a_waiting_card(rig):
     assert "run_command" not in [offered["name"] for offered in rig.model.requests[-1]["tools"]]
 
 
+def test_turning_writes_off_denies_a_waiting_card_too(rig):
+    (rig.workspace / "a").write_text("old")
+    rig.model.will(tool("write_file", path="a", content="new"))
+    rig.telegram.message("go")
+    rig.card()
+    rig.telegram.message("/tools write_file off")
+    rig.said("#1 denied: a tool was turned off. Nothing ran.")
+    rig.said("claude-test:\nok")
+    assert (rig.workspace / "a").read_text() == "old" and rig.rows()[0]["started"] is None
+
+
+def test_without_docker_there_are_no_commands(make_rig, monkeypatch):
+    """There a command could reach the real files, so the model cannot even ask for one."""
+    rig = make_rig()
+    monkeypatch.setattr(config, "IN_DOCKER", False)
+    rig.start_daemon()
+    rig.model.will(tool("run_command", command="touch canary"))
+    rig.telegram.message("go")
+    rig.said("ok")
+    assert "run_command" not in [offered["name"] for offered in rig.model.requests[0]["tools"]]
+    assert rig.model.results()[0]["content"] == "There is no tool named run_command."
+    assert rig.rows()[0]["decision"] == "rejected" and rig.rows()[0]["started"] is None and not rig.commands
+    rig.telegram.message("/tools")
+    rig.said("run_command: ask (of ask, off), but only in Docker\n")
+
+
 def test_a_tool_turned_off_just_before_its_card_opens_is_denied(rig, monkeypatch):
     real = rig.daemon.gate.open
 
-    def turned_off_first(payload):
+    def turned_off_first(payload, seconds=None):
         rig.daemon.choices.tighten("run_command", "off")
-        return real(payload)
+        return real(payload, seconds)
     monkeypatch.setattr(rig.daemon.gate, "open", turned_off_first)
     rig.model.will(tool("run_command", command="touch canary"))
     rig.telegram.message("go")
     rig.said("#1 denied: a tool was turned off. Nothing ran.")
+    rig.said("ok")
+    assert not rig.commands and rig.rows()[0]["started"] is None
 
 
 @pytest.mark.parametrize("name", LEVELS)
@@ -346,8 +375,9 @@ def test_the_phone_can_only_make_a_tool_stricter(make_rig, name):
     rig.start_daemon()
     tools = rig.daemon.choices
     for now, level in enumerate(levels):
+        start = len(rig.telegram.sent)
         rig.telegram.message(f"/tools {name} {level}")
-        rig.said(f"{name}: {level} (of", len(rig.telegram.sent))
+        rig.said(f"{name}: {level} (of", start)
         for looser in levels[:now]:
             start = len(rig.telegram.sent)
             rig.telegram.message(f"/tools {name} {looser}")
@@ -356,7 +386,8 @@ def test_the_phone_can_only_make_a_tool_stricter(make_rig, name):
 
 
 @pytest.mark.parametrize("words", ["write_file log", "run_command log", "run_command auto", "run_command", "x ask",
-                                   "run_command ask now", "run_command allow", "READ_FILE off", "web_search on"])
+                                   "run_command ask now", "run_command allow", "READ_FILE off", "web_search on",
+                                   "write_file first", "run_command first", "keep off", "undo off"])
 def test_there_is_no_other_setting(rig, words):
     rig.telegram.message(f"/tools {words}")
     rig.said("Write it like this: /tools read_file ask")

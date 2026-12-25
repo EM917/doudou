@@ -14,6 +14,8 @@ from doudou.agent import encode
 from doudou.phone import Phone, TelegramError
 from doudou.tools import call_runner
 
+CUT_OFF = "#1 approved. It was cut off. No file was changed."
+
 
 def test_other_people_and_groups_are_dropped(rig, capsys):
     rig.telegram.message("run something", sender=STRANGER)
@@ -76,6 +78,19 @@ def test_the_conversation_continues_until_start(rig):
     assert [m["content"] for m in timeless(rig.model.requests[2]["messages"])] == ["three"]
 
 
+def test_start_says_that_there_is_a_private_folder(rig):
+    rig.telegram.message("/start")
+    help = rig.said("New conversation. Send me a message to start.")["text"]
+    assert "\n\nFiles in the folder private/ go to no cloud model and to no command.\n" in help
+
+
+def test_start_says_which_cards_take_no_words(rig):
+    rig.telegram.message("/start")
+    help = rig.said("New conversation. Send me a message to start.")["text"]
+    assert ("that denies it, and the model gets your message. The cards of Keep and /undo take no words and wait for "
+            "your tap.\n") in help
+
+
 def test_the_history_goes_back_to_the_model_unchanged(rig):
     """The API refuses thinking blocks when anything before them was edited."""
     rig.model.will(thinking("signed"), text("Looking."), tool("read_file", path="a"))
@@ -111,7 +126,7 @@ def test_stop_denies_the_pending_call(rig):
     rig.telegram.tap(card["approve"])
     rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery")
     assert [row["decision"] for row in rig.rows()] == ["denied: stopped by the owner"] * 2
-    assert not any(rig.workspace.iterdir())
+    assert not rig.commands
     assert len(rig.model.requests) == 1
     assert sum(bool(item.get("reply_markup")) for item in rig.telegram.sent) == 1  # no card for the second call
     rig.telegram.message("next")  # the conversation is still usable, with a result for every call
@@ -124,22 +139,26 @@ def test_after_stop_nothing_more_is_sent_to_the_runner(rig):
     """/stop can come between the tap and the run."""
     stopped, running = threading.Event(), threading.Event()
     stopped.set()
-    command = encode(tool="run_command", args={"command": "echo ran >> count"})
+    command = encode(tool="try", args={"command": "echo ran", "target": "."})
     assert call_runner(rig.daemon.agent.socket, command, stopped)["text"] == "Stopped by the owner. Nothing ran."
+    assert not rig.commands
     assert call_runner(rig.daemon.agent.socket, command, running)["ok"]
-    assert (rig.workspace / "count").read_text() == "ran\n"
+    assert rig.commands == ["echo ran"]
 
 
-def test_stop_kills_the_running_command(rig):
-    rig.model.will(tool("run_command", command="touch started; sleep 2; touch finished"))
+def test_stop_ends_the_running_command_and_keeps_nothing(rig):
+    rig.model.will(tool("run_command", command=f"touch started; until [ -e {rig.home}/go-on ]; do sleep 0.05; done; "
+                                               f"touch {rig.home}/finished"))
     rig.telegram.message("go")
     rig.telegram.tap(rig.card()["approve"])
-    wait_until((rig.workspace / "started").exists)
+    wait_until((rig.copy / "started").exists)
     rig.telegram.message("/stop")
-    rig.said("Stopped by the owner while it ran.")
-    assert rig.rows()[0]["ok"] is None  # nobody knows how far it came
-    time.sleep(2.5)
-    assert not (rig.workspace / "finished").exists()
+    rig.said(CUT_OFF)
+    wait_until(lambda: not any(rig.copy.iterdir()))  # the runner empties it when the command has ended
+    (rig.home / "go-on").touch()
+    time.sleep(0.5)
+    assert not (rig.home / "finished").exists() and not any(rig.workspace.iterdir())
+    assert [(row["tool"], row["ok"]) for row in rig.rows()] == [("run_command", 0)]  # and nothing to keep
 
 
 def test_stop_does_not_wait_for_a_model_server_that_hangs(rig):
@@ -155,18 +174,18 @@ def test_stop_does_not_wait_for_a_model_server_that_hangs(rig):
 
 
 def test_a_message_during_a_task_does_not_start_another(rig):
-    rig.model.will(tool("run_command", command="touch started; until [ -e end ]; do sleep 0.05; done"))
+    rig.model.will(tool("run_command", command="until [ -e end ]; do sleep 0.05; done; rm end"))
     rig.telegram.message("go")
     card, rest = rig.card(), ", so this was not read. Send it again later, or cancel the task with /stop."
     rig.telegram.message("/start")  # for a message without a slash, see test_words.py
-    rig.said("A card is waiting for your Approve or Deny" + rest)
+    rig.said("A card is waiting for your tap" + rest)
     release = threading.Event()
     rig.model.replies.append(lambda handler: release.wait(30))
     rig.telegram.tap(card["approve"])
-    wait_until((rig.workspace / "started").exists)
+    wait_until(lambda: rig.commands)
     rig.telegram.message("and this")
     rig.said("A task is still running" + rest)
-    (rig.workspace / "end").touch()
+    (rig.copy / "end").touch()
     rig.model.wait_for_requests(2)
     start = len(rig.telegram.sent)
     rig.telegram.message("and this")
@@ -231,8 +250,10 @@ def test_a_broken_answer_from_telegram_does_not_end_the_daemon(rig, monkeypatch,
     rig.said("run_command: ask")
 
 
-def test_a_second_daemon_on_the_same_records_does_not_start(rig):
-    rig.model.will(tool("run_command", command="touch canary"))
+def test_a_second_daemon_on_the_same_records_does_not_start(make_rig):
+    rig = make_rig(timeout=600)  # so that the card still waits if the second one starts slowly
+    rig.start_daemon()
+    rig.model.will(tool("run_command", command="true"))
     rig.telegram.message("go")
     card = rig.card()
     assert rig.spawn_daemon().wait(timeout=20) == 1
@@ -248,16 +269,17 @@ def test_a_rate_limited_message_is_sent_again(rig):
 
 
 def test_stop_is_heard_while_telegram_asks_for_a_pause(rig):
-    rig.model.will(tool("run_command", command="touch started; sleep 3; touch finished"))
+    rig.model.will(tool("run_command", command="sleep 60"))
     rig.telegram.message("go")
     rig.telegram.tap(rig.card()["approve"])
-    wait_until((rig.workspace / "started").exists)
+    wait_until(lambda: rig.commands)
+    start = len(rig.telegram.sent)
     rig.telegram.failing["sendMessage"] = [(429, {"parameters": {"retry_after": 4}})]
     rig.telegram.message("/tools")
     rig.telegram.message("/stop")
-    wait_until(lambda: not rig.telegram.failing["sendMessage"])
-    rig.said("Stopped by the owner while it ran.")
-    assert not (rig.workspace / "finished").exists()
+    wait_until(rig.daemon.cancel.is_set)
+    assert not [item for item in rig.telegram.sent[start:] if item["method"] == "sendMessage"]  # still in the pause
+    rig.said(CUT_OFF)
 
 
 def test_a_rejected_bot_token_ends_the_daemon(make_rig):

@@ -123,7 +123,8 @@ def thinking(signature):
 
 
 def tool(name, /, **args):
-    return {"type": "tool_use", "name": name, "input": args}
+    """A call by the model. A command works on the whole workspace if the test names no folder."""
+    return {"type": "tool_use", "name": name, "input": {"folder": "."} | args if name == "run_command" else args}
 
 
 def lookup(name, result, /, **args):

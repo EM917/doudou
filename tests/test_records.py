@@ -21,7 +21,7 @@ from doudou.store import Store
 
 
 def talk(rig):
-    """A conversation with a tool call in it. Three requests."""
+    """A conversation with a tool call in it. Three requests, and the last two hold a file."""
     (rig.workspace / "notes.txt").write_text("CANARY-file 你好 \u202e\n#9")
     rig.model.will(thinking("signed"), text("Looking."), tool("read_file", path="notes.txt"))
     rig.telegram.message("CANARY-question")
@@ -107,10 +107,14 @@ def test_export_reads_back_and_does_not_go_through_telegram(rig):
     assert json.loads((folder / "calls.json").read_text()) == rig.rows()
     assert json.loads((folder / "sent.json").read_text()) == rig.rows("sent")
     assert json.loads((folder / "replies.json").read_text()) == rig.rows("replies")
+    assert json.loads((folder / "carried.json").read_text()) == rig.rows("carried")
+    assert json.loads((folder / "changes.json").read_text()) == rig.rows("changes") == []  # see test_undo.py
     assert json.loads((folder / "replaced.json").read_text()) == rig.rows("replaced") == []
     assert len(rig.rows()) == 1 and len(rig.rows("sent")) == len(rig.rows("replies")) == 3
+    assert [(row["request"], row["call"], row["path"]) for row in rig.rows("carried")] == [
+        (2, 1, "notes.txt"), (3, 1, "notes.txt")]
     assert "CANARY-file" in (folder / "sent.json").read_text()
-    assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700] + [0o600] * 4
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (folder, *sorted(folder.iterdir()))] == [0o700] + [0o600] * 6
     message, = rig.telegram.sent[before:]
     assert message["method"] == "sendMessage" and str(folder) in message["text"] and "CANARY" not in str(message)
 
@@ -222,7 +226,7 @@ def test_a_reply_that_was_cut_off_is_not_kept(make_rig, how):
     rig.telegram.message("hello")
     rig.model.wait_for_requests(1)
     if how == "error":
-        rig.said("could not be reached")
+        rig.said("No answer came from")
     else:
         assert sent.wait(15)
         time.sleep(0.5)  # for that half to arrive
@@ -264,46 +268,58 @@ def test_a_reply_that_cannot_be_recorded_still_reaches_the_owner(rig):
     assert [row["id"] for row in rig.rows("replies")] == [2]
 
 
-def test_records_from_before_there_were_replies_still_work(rig):
+def test_records_from_before_there_were_replies_receipts_and_changes_still_work(rig):
     talk(rig)
     old = rig.rows("sent")
     with closing(sqlite3.connect(rig.home / "data" / "log.db")) as db:
-        db.execute("DROP TABLE replies")
+        for table in ("replies", "carried", "changes"):
+            db.execute(f"DROP TABLE {table}")
     rig.restart()
+    rig.model.will(tool("read_file", path="notes.txt"), tool("write_file", path="new", content="x"))
     rig.telegram.message("hello")
-    rig.model.wait_for_requests(4)
+    rig.telegram.tap(rig.card()["approve"])
+    rig.model.wait_for_requests(5)
     rig.idle()
     assert rig.rows("sent")[:3] == old and rig.daemon.store.request(3) == rig.model.requests[2]
-    assert [row["id"] for row in rig.rows("replies")] == [4]
+    assert [row["id"] for row in rig.rows("replies")] == [4, 5]
+    assert [(row["request"], row["call"]) for row in rig.rows("carried")] == [(5, 2)]
+    assert [row["id"] for row in rig.rows("changes")] == [3]
 
 
-def test_an_export_during_a_task_has_the_request_of_each_reply(tmp_path, monkeypatch):
+def test_an_export_during_a_task_has_the_request_of_each_reply_and_the_call_of_each_change(tmp_path, monkeypatch):
     store = Store(tmp_path / "data")
     run = store._run
 
     def busy(sql, values=()):
         rows = run(sql, values)
-        if sql.startswith("SELECT"):  # after each look at a table, the task gets one more reply
-            store.received(store.sent("claude-test", "", {"messages": []}), {"content": [], "stop_reason": "end_turn"})
+        if sql.startswith("SELECT"):  # after each look at a table, the task gets on
+            call = store.record("claude-test", "", "write_file", {})
+            store.keep(call, b"{}")
+            number = store.sent("claude-test", "", {"messages": []}, [(call, "a")])
+            store.received(number, {"content": [], "stop_reason": "end_turn"})
         return rows
     monkeypatch.setattr(store, "_run", busy)
     for name in ("a", "b"):
         folder = store.export(name)
-        requests, replies = ([row["id"] for row in json.loads((folder / f"{table}.json").read_text())]
-                             for table in ("sent", "replies"))
-        assert set(replies) <= set(requests)
-    assert replies
+        rows = {file.stem: json.loads(file.read_text()) for file in folder.iterdir()}
+        calls, requests, replies, changes = ({row["id"] for row in rows[table]}
+                                             for table in ("calls", "sent", "replies", "changes"))
+        assert replies <= requests and changes <= calls
+        assert {row["request"] for row in rows["carried"]} <= requests
+        assert {row["call"] for row in rows["carried"]} <= calls
+    assert replies and changes and rows["carried"]
 
 
 def test_an_export_that_breaks_off_leaves_nothing(tmp_path, monkeypatch):
     """The phone does not name its folder, and /delete does not touch exports."""
     store = Store(tmp_path / "data")
-    store.received(store.sent("claude-test", "", {"messages": []}), {"content": [], "stop_reason": "end_turn"})
+    number = store.sent("claude-test", "", {"messages": []}, [(1, "a")])
+    store.received(number, {"content": [], "stop_reason": "end_turn"})
     dump = json.dump
 
     def full_disk(rows, file, **options):
         dump(rows, file, **options)
-        if "body" in rows[0]:  # the second table
+        if "body" in rows[0]:  # the third table
             raise OSError("disk full")
     monkeypatch.setattr(json, "dump", full_disk)
     with pytest.raises(OSError, match="disk full"):
@@ -326,7 +342,7 @@ def test_delete_leaves_nothing_on_this_computer(rig):
     rig.telegram.tap(card["approve"])
     rig.said("Erased. This is a new conversation. Calls and requests count from 1 again")
     assert not files_with(rig, b"CANARY")
-    assert rig.rows() == rig.rows("sent") == rig.rows("replies") == []
+    assert not any(rig.rows(table) for table in ("calls", "sent", "replies", "carried", "changes", "replaced"))
     assert (rig.workspace / "notes.txt").exists()  # the owner's own files are not records
     rig.telegram.message("fresh")
     rig.model.wait_for_requests(4)
@@ -448,7 +464,7 @@ def test_a_thread_that_was_stopped_records_no_reply_after_a_delete(rig, monkeypa
 
 
 def test_delete_also_erases_a_request_that_was_just_being_recorded(rig, monkeypatch):
-    """Each request holds the replies before it. The thread that writes it is one that /stop does not wait for."""
+    """Each request holds the replies before it. A task that was stopped ends only when its last record is written."""
     sent, writing, release = rig.daemon.store.sent, threading.Event(), threading.Event()
 
     def slow(*args):
@@ -459,11 +475,12 @@ def test_delete_also_erases_a_request_that_was_just_being_recorded(rig, monkeypa
     rig.telegram.message("CANARY-question")
     assert writing.wait(15)
     rig.telegram.message("/stop")
+    time.sleep(0.5)
+    assert rig.daemon.busy()  # it waits for the record, so that nothing can be written after "Erased."
+    release.set()
     rig.idle()
     rig.telegram.message("/delete")
     rig.telegram.tap(rig.card()["approve"])
-    time.sleep(0.5)  # for the delete to begin
-    release.set()
     rig.said("Erased.")
     time.sleep(0.5)
     assert not rig.rows("sent") and not files_with(rig, b"CANARY")
@@ -481,8 +498,7 @@ def test_a_request_that_still_connects_does_not_leave_after_a_stop(tmp_path, mon
         return connect(*args, **options)
     monkeypatch.setattr(socket, "create_connection", stopped_meanwhile)
     assert model.ask(cancel, messages=[{"role": "user", "content": "private"}]) is None
-    for thread in set(threading.enumerate()) - set(before):  # the one that sends goes on without the task
-        thread.join(15)
+    wait_until(lambda: set(threading.enumerate()) <= set(before))  # the one that sends goes on without the task
     server.close()
     assert cancel.is_set() and not server.requests
 
@@ -502,7 +518,7 @@ def test_delete_waits_for_the_task_to_end(rig):
     rig.telegram.tap(card["approve"])
     rig.said("Still working. Nothing was deleted.")
     rig.telegram.message("/delete")
-    rig.said("A card is waiting for your Approve or Deny, so this was not read.")
+    rig.said("A card is waiting for your tap, so this was not read.")
     assert len(rig.rows()) == 2
 
 
@@ -526,7 +542,7 @@ def test_a_delete_button_approves_no_tool_call(rig, change):
     rig.card(after=card["next"])
     rig.telegram.tap(card[change])
     wait_until(lambda: any(item["method"] == "answerCallbackQuery" for item in rig.telegram.sent))
-    assert rig.rows()[0]["decision"] is None and not (rig.workspace / "canary").exists()
+    assert rig.rows()[0]["decision"] is None and not rig.commands
 
 
 def test_a_start_waits_until_the_folder_shows_its_owner(tmp_path, monkeypatch):

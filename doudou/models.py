@@ -30,12 +30,14 @@ class Model:
                     raise InterruptedError
                 body = json.loads(request.content)
                 if "messages" in body:
-                    self.thread.number = store.sent(name, request.url.host, body)
+                    self.thread.number = store.sent(name, request.url.host, body, self.thread.carries)
             request.extensions["trace"] = leaving
 
-        def leaving(step, _):  # look again before the first byte: the record and the connection can take seconds
-            if step.endswith("send_request_headers.started") and self.thread.cancel.is_set():
-                raise InterruptedError
+        def leaving(step, info):  # look again before the first byte: the record and the connection can take seconds
+            if step.endswith("send_request_headers.started"):
+                if self.thread.cancel.is_set():
+                    raise InterruptedError
+                self.thread.left |= info["request"].method != b"CONNECT"  # that one just asks the gateway for a way
 
         # No redirects, no tracing, and for a local model no proxy: each could take a conversation somewhere else.
         http = anthropic.DefaultHttpxClient(event_hooks={"request": [record]}, follow_redirects=False,
@@ -45,17 +47,19 @@ class Model:
                                           open_telemetry=False)
         self.host = self.client.base_url.host
 
-    def ask(self, cancel, **request):
+    def ask(self, cancel, carries=(), **request):
         """Return the reply, or None as soon as `cancel` is set. The request has a thread of its own, so that /stop
-        does not wait for a server that hangs. What such a thread still gets is dropped."""
+        does not wait for a server that hangs. What such a thread still gets is dropped. `carries` is for the record:
+        the calls whose results are in the request. An error gets `left`: whether any attempt began to go out."""
         reply = futures.Future()
 
         def work():
-            self.thread.cancel = cancel
+            self.thread.cancel, self.thread.carries, self.thread.left = cancel, carries, False
             try:
                 message = self._ask(cancel, request)
                 reply.set_result((message, self.thread.number))  # the last attempt is the one that was answered
             except Exception as error:
+                error.left = self.thread.left
                 reply.set_exception(error)
 
         threading.Thread(target=work, daemon=True).start()

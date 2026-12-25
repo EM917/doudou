@@ -206,6 +206,7 @@ def test_telegram_and_the_claude_client_go_through_it(start, monkeypatch):
         Phone("token", 1, "https://telegram.invalid").call("getMe", {})
     store = types.SimpleNamespace(lock=threading.Lock(), sent=lambda *args: 1)
     model = Model("claude-test", types.SimpleNamespace(api_key="key"), store, None)
-    with pytest.raises(anthropic.APIConnectionError):
+    with pytest.raises(anthropic.APIConnectionError) as caught:
         model.ask(threading.Event(), messages=[{"role": "user", "content": "hi"}])
+    assert not caught.value.left  # only the gateway was asked, so the phone says that the API could not be reached
     assert gateway.output() == "gateway: refused 'telegram.invalid:443'\ngateway: refused 'api.anthropic.com:443'\n"

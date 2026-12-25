@@ -54,7 +54,7 @@ def test_no_words_approve_a_call(rig, words):
     rig.telegram.message(words or card["approve"])  # not even what the button sends
     rig.said(f"#1 {TAKEN}")
     rig.said("claude-test:\nok")
-    assert rig.rows()[0]["started"] is None and not (rig.workspace / "canary").exists()
+    assert rig.rows()[0]["started"] is None and not rig.commands
 
 
 def test_a_message_from_before_the_card_does_not_answer_it(rig):
@@ -70,19 +70,22 @@ def test_a_message_from_before_the_card_does_not_answer_it(rig):
     rig.telegram.message("a moment", message_id=between)
     rig.said("You wrote this before the card that is waiting now, so it was not read.", second["next"])
     assert [row["decision"] for row in rig.rows()] == ["denied by the owner with a message", None]
-    rig.telegram.tap(second["approve"])
-    rig.said("#2 approved")
+    assert not rig.commands
+    rig.telegram.tap(rig.keep_card(second)["deny"])
+    rig.said("claude-test:\nok")
+    assert rig.commands == ["touch canary"]
     assert "milk" not in str(rig.model.requests) and "a moment" not in str(rig.model.requests)
 
 
 def test_of_a_tap_and_a_message_the_first_one_counts(rig):
-    slow = tool("run_command", command="echo ran >> count; until [ -e end ]; do sleep 0.05; done")
+    slow = tool("run_command", command="until [ -e end ]; do sleep 0.05; done; rm end")
     card = ask(rig, slow)
     with rig.telegram.changed:  # so that the daemon gets both at once
         rig.telegram.tap(card["approve"])
         rig.telegram.message("no, wait")
     rig.said("A task is still running, so this was not read.")
-    (rig.workspace / "end").touch()
+    wait_until(lambda: rig.commands)
+    (rig.copy / "end").touch()
     rig.said("#1 approved")
     rig.idle()
     rig.model.will(slow)
@@ -93,7 +96,8 @@ def test_of_a_tap_and_a_message_the_first_one_counts(rig):
         rig.telegram.tap(card["approve"])
     rig.said(f"#2 {TAKEN}")
     rig.telegram.wait(lambda item: item["method"] == "answerCallbackQuery" and "already used" in item["text"])
-    assert (rig.workspace / "count").read_text() == "ran\n"
+    rig.idle()
+    assert len(rig.commands) == 1 and rig.rows()[1]["started"] is None
 
 
 def test_the_rest_of_the_reply_does_not_run_and_shows_no_card(rig):
@@ -108,12 +112,12 @@ def test_the_rest_of_the_reply_does_not_run_and_shows_no_card(rig):
     assert owners_words(rig) == ["tell me first what this is for"] and "CANARY" not in str(rig.model.requests)
     assert [row["decision"] for row in rig.rows()] == [
         "denied by the owner with a message"] + ["denied: the owner's message came first"] * 2
-    assert sum(bool(item.get("reply_markup")) for item in rig.telegram.sent) == 1
+    assert sum(bool(item.get("reply_markup")) for item in rig.telegram.sent) == 1 and not rig.commands
     start = len(rig.telegram.sent)
     rig.model.will(TOUCH)  # and with the next message all is as before
     rig.telegram.message("go on")
     rig.telegram.tap(rig.card(after=start)["approve"])
-    rig.said("#4 approved")
+    wait_until(lambda: rig.commands == ["touch canary"])
 
 
 def test_a_call_that_sets_a_plan_can_be_answered_too(rig):
@@ -137,7 +141,7 @@ def test_words_that_arrive_after_a_restart_begin_a_new_conversation(make_rig):
     rig.said("Now denied, and never run: #1")
     rig.said("claude-test:\nok")
     assert [message["role"] for message in rig.model.requests[1]["messages"]] == ["user"]
-    assert rig.rows()[0]["decision"] == "denied: the daemon restarted" and not (rig.workspace / "canary").exists()
+    assert rig.rows()[0]["decision"] == "denied: the daemon restarted" and not rig.commands
 
 
 def test_only_the_owner_can_put_words_behind_the_results(rig):
@@ -152,13 +156,14 @@ def test_only_the_owner_can_put_words_behind_the_results(rig):
         rig.telegram.message("go on", **origin)
         rig.said("is not your own words", start)
     rig.telegram.push(message={"message_id": next(rig.telegram.numbers), "from": {"id": OWNER}, "chat": {"id": OWNER}})
-    rig.said("A card is waiting for your Approve or Deny, so this was not read.")  # a photo has no text
+    rig.said("A card is waiting for your tap, so this was not read.")  # a photo has no text
     assert rig.rows()[1]["decision"] is None
     rig.telegram.tap(card["deny"])
     rig.said("claude-test:\nok")
     assert owners_words(rig) == []
     assert [result["content"] for result in rig.model.results()] == [
         planted, "This call was denied by the owner. Nothing ran."]
+    assert not rig.commands
 
 
 @pytest.mark.parametrize("step", ["decide", "record"])
@@ -187,7 +192,7 @@ def test_the_card_of_an_undo_takes_no_words(rig):
     rig.telegram.message("/undo")
     card = rig.card(after=card["next"])
     rig.telegram.message("no")
-    rig.said("A card is waiting for your Approve or Deny, so this was not read.")
+    rig.said("A card is waiting for your tap, so this was not read.")
     rig.telegram.tap(card["approve"])
     rig.said("#2 approved")
     assert (rig.workspace / "a").read_text() == "old" and len(rig.model.requests) == 2

@@ -11,7 +11,8 @@ class Approval:
     def __init__(self, payload, seconds):
         self.digest = hashlib.sha256(payload).hexdigest()
         self.nonce = secrets.token_hex(8)
-        self.expires = time.time() + seconds  # wall clock: it keeps counting while a laptop sleeps
+        self.seconds, self.expires = seconds, time.time() + seconds  # wall clock: it counts while a laptop sleeps
+        self.ready = float("inf")  # until then no tap counts, see on_phone in agent.py
         self.decision = None
         self.settled = threading.Event()
         self.card = None  # the number of the message with the card, if the owner can answer it in words
@@ -33,10 +34,10 @@ class Gate:
         self.pending = None
         self.lock = threading.RLock()
 
-    def open(self, payload):
+    def open(self, payload, seconds=None):
         with self.lock:
             self.settle("denied: another card replaced it")
-            self.pending = Approval(payload, self.seconds)
+            self.pending = Approval(payload, seconds or self.seconds)
             return self.pending
 
     def settle(self, decision):
@@ -56,6 +57,8 @@ class Gate:
             if time.time() > approval.expires:
                 self.settle("denied: no answer in time")
                 return None
+            if time.time() < approval.ready:
+                return "Too fast. Read the card, then tap again."
             self.settle("approved" if button == approval.button("a") else "denied by the owner")
             return approval.decision
 
@@ -73,6 +76,6 @@ class Gate:
             return True
 
     def wait(self, approval):
-        if not approval.settled.wait(self.seconds):
+        if not approval.settled.wait(approval.seconds):
             self.settle("denied: no answer in time")
         return approval.decision

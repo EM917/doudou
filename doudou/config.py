@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 LEVELS = {  # what each tool may be set to, from loose to strict
-    "read_file": ("log", "ask", "off"),
+    "read_file": ("log", "first", "ask", "off"),
     "write_file": ("ask", "off"),
     "run_command": ("ask", "off"),
     "web_search": ("log", "ask", "off"),

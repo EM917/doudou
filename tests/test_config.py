@@ -75,7 +75,9 @@ def test_a_key_in_the_shell_does_not_replace_the_one_in_the_file(setup, monkeypa
     ({"settings": GOOD.replace("approval", "[tools]\napproval")}, "approval_timeout_seconds stands under [tools]."),
     ({"settings": GOOD + '[tools]\nread_files = "log"\n'}, "there is no tool read_files. There are: read_file, "),
     ({"settings": GOOD + '[tools]\nrun_command = "log"\n'}, 'run_command has to be one of these: "ask", "off".'),
-    ({"settings": GOOD + "[tools]\nread_file = true\n"}, 'read_file has to be one of these: "log", "ask", "off".'),
+    ({"settings": GOOD + '[tools]\nwrite_file = "first"\n'}, 'write_file has to be one of these: "ask", "off".'),
+    ({"settings": GOOD + "[tools]\nread_file = true\n"},
+     'read_file has to be one of these: "log", "first", "ask", "off".'),
     ({"settings": GOOD + 'tools = "ask"\n'}, 'tools = "ask" is not valid. Write the line [tools], and below it'),
     ({"settings": "allowed_user_id ="}, "config.toml"),
     ({"secrets": "TELEGRAM_BOT_TOKEN=t\n"}, "ANTHROPIC_API_KEY"),
@@ -150,4 +152,4 @@ def test_the_example_config_is_valid_and_names_nobody_as_the_owner(setup):
     loaded = config.load(setup(settings=(REPO / "config.example.toml").read_text()))
     assert loaded.allowed_user_id == config.NOBODY
     assert loaded.tools == {
-        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log"}
+        "read_file": "first", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log"}

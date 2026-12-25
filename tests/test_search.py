@@ -183,8 +183,9 @@ def test_the_question_on_the_card_is_what_is_sent(rig, monkeypatch, question):
     blocks, real = [], rig.daemon.agent.run_tool
     monkeypatch.setattr(rig.daemon.agent, "run_tool", lambda block, cancel: blocks.append(block) or real(block, cancel))
     card = ask(rig, question)
-    head, shown = card.get("caption") or card["shown"], card["document"] or card["shown"]
-    assert "Tool: web_search\nGoes to: claude-test at 127.0.0.1, which searches the web and can open pages\n" in head
+    shown = card["file"] or card["shown"]
+    assert ("Tool: web_search\nGoes to: claude-test at 127.0.0.1, which searches the web and can open pages\n"
+            in card["shown"])
     assert "\n".join(f"| {line}" for line in visible(question).split("\n")) + "\n(end)" in shown
     assert not searches(rig.model)
     blocks[0].input["question"] = "something else"
@@ -193,7 +194,7 @@ def test_the_question_on_the_card_is_what_is_sent(rig, monkeypatch, question):
     request, = searches(rig.model)
     assert request["messages"] == [{"role": "user", "content": question}]
     payload = encode(tool="web_search", args={"question": question})
-    assert rig.rows()[0]["digest"] == hashlib.sha256(payload).hexdigest() and rig.rows()[0]["digest"][:12] in head
+    assert rig.rows()[0]["digest"] == hashlib.sha256(payload).hexdigest()
 
 
 def test_a_local_model_has_no_search(make_rig):
@@ -235,7 +236,7 @@ Read: https://forecast.example/today
 Source: Paris weather, https://weather.example/paris
 Source: Forecast, https://forecast.example/today"""
     assert not result["is_error"]
-    assert rig.said("#1 approved")["text"] == "#1 approved. Answered.\n/log 1 shows the details."
+    assert rig.said("#1 approved")["text"] == "#1 approved. Answered.\n/log_1 shows the details."
     row = rig.rows()[0]
     assert (row["decision"], row["ok"], row["result"]) == ("approved", 1, result["content"])
     rig.telegram.message("/log 1")
@@ -351,7 +352,7 @@ def test_stop_ends_a_search(rig, pauses, looked_up):
     wait_until(lambda: not rig.daemon.busy(), seconds=5)
     release.set()
     stopped = "Stopped by the owner. The question may have been sent."
-    rig.said(f"#1 approved. {stopped}\n/log 1")
+    rig.said(f"#1 approved. {stopped}\n/log_1")
     assert rig.rows()[0]["ok"] == 0 and rig.rows()[0]["result"] == stopped + looked_up
     assert len(rig.model.requests) == 2 + pauses
 

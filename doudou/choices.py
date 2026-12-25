@@ -1,9 +1,8 @@
 """What the owner chose on the phone: a model from the list, and stricter tool settings.
 
 Both outlive a restart and /delete, so neither can loosen a tool. Someone at
-the computer can, by deleting phone.json. So can an approved command, unless
-the runner is in its container. The model is in model.json, so that deleting
-phone.json does not send the next planned request to another one.
+the computer can, by deleting phone.json. The model is in model.json, so that
+deleting phone.json does not send the next planned request to another one.
 """
 import json
 import os
