@@ -133,7 +133,7 @@ With an `ollama/...` model, the middle column is empty, and there's no web searc
 
 ## Quick start
 
-You need macOS or Linux, a Telegram account, [Docker with Compose](https://docs.docker.com/engine/install/) (Docker 28 or newer), and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). A Claude API key is billed by use and is separate from a Claude Pro or Max subscription. For a local model, a rented server or a computer without Docker, read [docs/setup.md](docs/setup.md) too.
+You need macOS or Linux, a Telegram account, [Docker with Compose](https://docs.docker.com/engine/install/) (Docker 28 or newer), and either a [Claude API key](https://platform.claude.com/) or [Ollama](https://ollama.com/). A Claude API key is billed by use, apart from a Claude subscription. Max, Ultra and Team plans include [monthly API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers), but you have to claim them. For a local model, a rented server or a computer without Docker, read [docs/setup.md](docs/setup.md) too.
 
 1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and keep the token.
 2. Get the code and make your settings. Pick a folder that iCloud or Dropbox doesn't sync, or that company gets a copy of everything in it.
@@ -249,7 +249,7 @@ docker compose exec daemon python -c 'from urllib.request import urlopen; urlope
 
 A bad package in the daemon could still send data out through Telegram, the Claude API or Ollama.
 
-The program is in `doudou/`, about 3,200 lines of Python. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files), `changes.py` (what a card says about them) and `search.py` (what a web search sends).
+The program is in `doudou/`, about 3,300 lines of Python. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files), `changes.py` (what a card says about them) and `search.py` (what a web search sends).
 
 ## Tests
 

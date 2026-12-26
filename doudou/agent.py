@@ -16,13 +16,14 @@ from doudou.search import holds_address, search
 from doudou.tools import NO_RUNNER, call_runner, problem_with, tools_for
 
 MAX_MODEL_CALLS = 50  # per task; reads and searches may not ask, so something has to end a loop
-MAX_UNASKED = 10  # searches per message from the owner; they cost money, so each one after that asks
+MAX_UNASKED = 10  # searches per message from the owner; they cost money, so each one after that asks, or is refused in
+# a planned request, because a card would hold that up while the owner is asleep
 KEEP_SECONDS = 3600  # for the card with what a command changed. That work is lost without an answer
 LOOK_SECONDS = 2  # a tap on a card counts only after this
 SLOW_SECONDS = 10  # then the phone hears that a command still runs
 OUTPUT_BYTES = 100_000  # as in shell.py, which passes on no more of what a command printed
 
-SYSTEM = """You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
+SYSTEM = f"""You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
 The owner talks to you from a phone through Telegram.
 
 write_file and run_command wait until the owner has seen exactly what they do and tapped Approve, and so \
@@ -30,6 +31,11 @@ do web_search when the question holds a web address and plan when it sets a requ
 every web_search and every plan to wait too, and can turn any tool off. Make each call easy to judge on a small \
 screen: one purpose per call. If a call is denied, do not try it again in another form. Say what you wanted to do and \
 ask. If the owner denied it with a message, that message comes after the results. Do what it says.
+
+Unless the owner made every web_search wait, {MAX_UNASKED} of them go without a card for one message from the owner, \
+and each one after that waits. In a planned request those after that do not run, because the owner may be away. Leave \
+out there what looks like a web address, also a name like node.js, because such a question waits for a tap. So look up \
+what matters most first, and put what belongs together into one question.
 
 Before you change a file that exists, read it, and keep all that the owner did not ask to change. For many files or a \
 calculation use run_command.
@@ -62,6 +68,9 @@ files may be wrong. Read a file again before you use or change it.]
 CLOSED = "Refused: private/ is closed to commands and to every cloud model. Nothing was read or changed."
 RIGHTS = "Left out, because changed permissions of folders are not kept"
 
+ENOUGH = (f"Nothing ran. A planned request gets {MAX_UNASKED} searches without a tap and no card for more, because the "
+          "owner may be away. Finish with what you have, and say what you could not look up.")
+
 NOT_ASKED = {"read_file": "read, not asked", "web_search": "searched, not asked", "plan": "set, not asked"}
 
 
@@ -88,6 +97,7 @@ class Agent:
         self.messages = []  # kept in memory; append-only, because thinking blocks are tied to what came before
         self.news = ""  # goes in front of the owner's next message
         self.words = ""  # what the owner wrote in place of a tap, until it is in the conversation
+        self.alone = False  # whether a planned request runs that the owner did not write to so far
 
     def run(self, text, cancel):
         """Work on one message from the owner until the model is done or `cancel` is set."""
@@ -110,13 +120,24 @@ class Agent:
             results = [self.run_tool(block, cancel) for block in calls]
             if self.words:  # behind the results and never in one, because what a result holds is data
                 results.append({"type": "text", "text": f"[{self.plans.stamp()}]\n{self.words}"})
-                self.words, self.unasked = "", 0
+                self.words, self.unasked, self.alone = "", 0, False
             self.messages += [{"role": "assistant", "content": response.content},
                               {"role": "user", "content": results}]
             self.carries += tuple(self.got)
             if cancel.is_set():
                 return
         self.phone.tell(f"Paused after {MAX_MODEL_CALLS} model calls. Send a message to go on.")
+
+    def run_plan(self, text, cancel):
+        """Work on a planned request. Until the owner writes something, nobody may be there to answer a card."""
+        self.alone, self.refused = True, 0
+        try:
+            self.run(text, cancel)
+        finally:
+            self.alone = False
+        if self.refused:  # only now, because words from the owner before the end are not read, or deny a card
+            self.phone.tell(f"This plan had its {MAX_UNASKED} searches, so {self.refused} more did not run. /log shows "
+                            "what they were. If you want one of them, ask for it here.")
 
     def say(self, text):
         """Pass on the model's words, under its name unless the owner turned that off: without it, they could pass for
@@ -284,6 +305,10 @@ class Agent:
         elif self.choices.level(name) == "off":
             self.store.decide(call, "denied: the tool is off")
             text = "The owner turned this tool off. Nothing ran."
+        elif name == "web_search" and self.alone and self.unasked == MAX_UNASKED:
+            self.store.decide(call, "denied: the plan had its searches")
+            self.refused += 1
+            text = ENOUGH
         else:
             request, text = self.prepare(name, args, cancel)
             if not request:

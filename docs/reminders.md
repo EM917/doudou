@@ -6,7 +6,7 @@ What the [README](../README.md#reminders-and-a-morning-report) leaves out.
 
 **A reminder** is a text that the bot sends you at a set time. No model runs for it. With `plan = "log"` in `config.toml` it's set without asking, and the phone shows at once what was set and for when.
 
-**A request** goes to the model you've chosen by that time, as if you had sent it, in a new conversation. The card shows the time, the repeat and the whole text. You approve it once, and it can start many times.
+**A request** goes to the model you've chosen by that time, as if you had sent it, in a new conversation. The card shows the time, the repeat and the whole text. You approve it once, and it can start many times. Each time, one line on the phone says that it starts and with which model. `/plans` shows its text.
 
 Both run once, daily, from Monday to Friday, or weekly. For a morning report, say: "Every weekday at 8:00, read today.md and tell me what is open and what else I planned for today." The answer is recorded like every finished reply, so an `/export` has it later too.
 
@@ -15,6 +15,8 @@ There can be 50 plans at most, with 2000 characters each at most.
 ## Cards at that time
 
 A planned request doesn't get around any card. If it wants to change a file or run a command, it asks, every time. If you don't answer in time, that counts as a no. The card with what a command changed waits for an hour.
+
+With `web_search = "log"`, it can search ten questions without a tap, like a message of yours. After that no card comes: further ones aren't searched, and the bot says at the end how many. If you answer one of its cards in words, that counts as a new message: ten more, and then each one asks. A question that seems to hold a web address waits for your tap, so tell it to leave addresses out.
 
 With `read_file = "first"`, a planned request also waits for your tap when it needs a file that this company hasn't had, or that a command, `/undo` or a local model has changed since. Without the tap it goes on without that file. So let the model read the files once, on the day you plan the request, and use fixed file names. The model is told to read them when it plans, but I haven't seen yet if a real one does.
 

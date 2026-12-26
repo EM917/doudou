@@ -15,6 +15,7 @@ The line above an answer, which names files and commands, doesn't name search qu
 - With `web_search = "log"` in `config.toml`, a plain question is searched without asking you. With `"ask"`, every question waits for your tap.
 - When in doubt about a web address, Doudou asks: `node.js` looks like one too. But it doesn't know every way to write one.
 - For one message of yours, the agent can search ten questions without a tap. Each one after that asks.
+- In a planned request there is no card after the ten, because you may be asleep: further questions aren't searched. Doudou tells you at the end, and `/log` has them. Among the ten, one that seems to hold a web address still waits for your tap, and with `"ask"` each one does.
 - The card shows the whole question. After you tap Approve, Anthropic can also open pages for it.
 - Without your tap no page is opened. The answer comes from what the search engine returns.
 

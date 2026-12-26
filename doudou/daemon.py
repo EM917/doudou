@@ -149,11 +149,15 @@ class Daemon:
                                 f"private/. Now it would go to {model.host}. If you want that, send it yourself:", text)
             else:
                 self.agent.start_over()
-                self.phone.tell(f"Plan {plan.number}, {plan.rhythm}{overdue}: this request starts now, in a new "
-                                f"conversation.\n{self.where()}", text)
+                if plan.repeat == "once":  # it is out of the list by now, so this is the place to see its text
+                    self.phone.tell(f"Plan {plan.number}, {plan.rhythm}{overdue}: this request starts now, in a new "
+                                    f"conversation.\n{self.where()}", text)
+                else:  # one line, because it comes again and again
+                    self.phone.tell(f"Plan {plan.number}, {plan.rhythm}{overdue}, starts now with {model.name}. /plans "
+                                    "shows its text.")
                 self.agent.news = self.plans.note(plan, self.agent.model)
                 self.agent.searched = any(each.web for each in (plan, *self.plans.today(plan)))
-                self.begin(self.agent.run, plan.text)
+                self.begin(self.agent.run_plan, plan.text)
 
     def handle(self, update):
         tap, message = update.get("callback_query"), update.get("message")
