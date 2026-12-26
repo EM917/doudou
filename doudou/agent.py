@@ -11,7 +11,7 @@ import anthropic
 
 from doudou.changes import DIFF_LINES, MEMORY, describe, quote, swapped, text_of, text_side
 from doudou.models import Model, RunsElsewhere
-from doudou.phone import FILE_BYTES, TooLarge, marked, size_on_card, visible
+from doudou.phone import BLANK, FILE_BYTES, TooLarge, marked, size_on_card, visible
 from doudou.search import holds_address, search
 from doudou.tools import NO_RUNNER, call_runner, problem_with, tools_for
 
@@ -66,12 +66,14 @@ NOT_ASKED = {"read_file": "read, not asked", "web_search": "searched, not asked"
 
 
 def words(response):
-    return "\n\n".join(block.text for block in response.content if block.type == "text")
+    text = "\n\n".join(block.text for block in response.content if block.type == "text")
+    return "" if BLANK.fullmatch(text) else text
 
 
 class Agent:
     def __init__(self, config, phone, store, gate, choices, plans):
         self.socket, self.phone, self.store, self.gate = config.socket, phone, store, gate
+        self.show_model = config.show_model
         self.choices, self.plans = choices, plans
         self.models = {name: Model(name, config, store, phone.tell) for name in config.models}
         self.start_over()
@@ -117,9 +119,9 @@ class Agent:
         self.phone.tell(f"Paused after {MAX_MODEL_CALLS} model calls. Send a message to go on.")
 
     def say(self, text):
-        """Pass on the model's words under its name, so that they cannot pass for a message from Doudou itself. What
-        was sent for them stands above the name, where the model cannot write."""
-        self.receipt(f"{self.model.name}:\n{text}")
+        """Pass on the model's words, under its name unless the owner turned that off: without it, they could pass for
+        a message from Doudou itself. What was sent for them stands above, in a quote block that no model can make."""
+        self.receipt(f"{self.model.name}:\n{text}" if self.show_model else text)
 
     def receipt(self, words=""):
         """Tell what files and outputs went to a company, by the record, if the owner was not told yet."""
@@ -131,8 +133,7 @@ class Agent:
                  for word, arrived in (("Sent", True), ("May have been sent", False))
                  for host in sorted({row["host"] for row in rows})
                  if (some := [row for row in rows if row["host"] == host and bool(row["arrived"]) == arrived])]
-        text = "\n\n".join(part for part in ("\n".join(lines), words) if part)
-        if text and self.phone.tell(text).result():
+        if (lines or words) and self.phone.answer(words, "\n".join(lines)):
             with suppress(sqlite3.Error):  # if this fails, or the phone did not get it, the next receipt has it again
                 self.store.told(rows)
 

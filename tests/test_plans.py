@@ -2,6 +2,7 @@
 The tests move the clock that the plans see. The rest of Doudou goes on with the real one."""
 import html
 import json
+import re
 import stat
 import time
 from datetime import datetime, timezone
@@ -74,7 +75,7 @@ def put(rig, *args, **more):
 
 
 def shown(message):
-    return html.unescape(message["text"].replace("<pre>", "").replace("</pre>", ""))
+    return html.unescape(re.sub("</?(pre|blockquote)>", "", message["text"]))
 
 
 def several_rounds(rig):

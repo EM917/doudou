@@ -81,11 +81,10 @@ Doudou doesn't remember past conversations. What it should know about you goes i
 
 Every tool call is logged before it runs. Every request that carries your conversation or a web search is recorded before it leaves, with the model and the address it goes to. A reply is recorded when all of it has arrived, so one that was cut off isn't.
 
-Doudou writes the line above an answer from that record. The model can't write there, because its words begin below its name:
+Doudou writes the line above an answer from that record. It stands in one of Telegram's quote blocks, with a coloured bar at its edge, and a model's words can't make one:
 
 ```
 Sent to api.anthropic.com: "today.md". /sent_4
-
 claude-opus-5-6:
 Two things are open: the bank and milk.
 ```
@@ -99,6 +98,7 @@ Two things are open: the bank and milk.
 - Each request holds the whole conversation again. The line names a file when it's new.
 - `/sent today.md` goes by name. It doesn't know what a file was called before, or a copy of it.
 - The record isn't signed. Whoever controls the machine can change it.
+- `show_model = false` in `config.toml` takes the model's name off its answers. A model could then write a line that looks like one of Doudou's own, such as "#12 approved". `/log` has what really ran.
 
 ## User Control
 
