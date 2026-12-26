@@ -1,5 +1,6 @@
 """Stand-ins for the two outside services, Telegram and the model API, as real HTTP servers on localhost."""
 import email
+import html
 import itertools
 import json
 import re
@@ -47,6 +48,32 @@ def cleaned(text):
     return re.sub(r"\s+(</pre>)?$", r"\1", text)
 
 
+# Some of the endings that make a link of a bare name (is_common_tld in TDLib)
+ENDINGS = set("ai app cc com data dev in inc java map md mk ml mm mov net org pid pl pm properties ps pub py rs sh so tf "
+              "zip".split())
+ADDRESS = re.compile(r"""((?:https?|ftp)://|[\w.+-]+@)?([\w~-]*\.[\w.~-]*)(?::\d+)?
+                         ([/?\#][^\s<>"\xab\xbb\u2000-\u200b\u200e\u200f\u2016-\u206f]*)?""", re.VERBOSE)
+
+
+def links(text):
+    """What Telegram makes a link in a message (match_urls and merge_entities in TDLib): a full web address, a mail
+    address, and any name with such an ending. It makes none of what touches fixed width."""
+    plain, fixed = "", []
+    for part in re.split("(<(?:pre|code)>.*?</(?:pre|code)>)", re.sub("</?blockquote>", "", text), flags=re.DOTALL):
+        inside = html.unescape(re.sub("</?(?:pre|code)>", "", part))
+        if inside and part.startswith(("<pre>", "<code>")):
+            fixed.append((len(plain), len(plain) + len(inside)))
+        plain += inside
+    found = []
+    for address in ADDRESS.finditer(plain):
+        whole, host = address[0].rstrip(".:;,('?!`"), address[2].rstrip(".")
+        ending = host.rpartition(".")[2].lower()
+        if ("://" in (address[1] or "") or ending in ENDINGS) and not any(
+                address.start() < end and start < address.start() + len(whole) for start, end in fixed):
+            found.append(whole)
+    return found
+
+
 class FakeTelegram(Server):
     def __init__(self):
         self.updates, self.sent, self.failing, self.closed = [], [], {}, False
@@ -79,6 +106,11 @@ class FakeTelegram(Server):
                 return handler.reply(code, json.dumps({"ok": False, "description": "test", **extra}).encode())
             if "text" in params:
                 params["text"] = cleaned(params["text"])
+            if params.get("parse_mode"):  # names in fixed width go in a list, so that a test can read the text as it is
+                key = "caption" if "caption" in params else "text"
+                params["names"] = [html.unescape(name) for name in re.findall("<code>(.*?)</code>", params[key])]
+                params["links"] = links(params[key])
+                params[key] = re.sub("</?code>", "", params[key])
             number = next(self.numbers)
             self.sent.append({"method": method, "document": document, "number": number, **params})
             self.changed.notify_all()

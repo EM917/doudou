@@ -1,17 +1,19 @@
 """Who is heard, the commands, and what goes out to Telegram."""
 import functools
+import html
 import os
+import re
 import sys
 import threading
 import time
 
 import pytest
 from conftest import wait_until
-from fakes import OWNER, STRANGER, text, thinking, timeless, tool
+from fakes import OWNER, STRANGER, links, text, thinking, timeless, tool
 
 from doudou import daemon, models
 from doudou.agent import encode
-from doudou.phone import Phone, TelegramError
+from doudou.phone import Phone, TelegramError, escaped
 from doudou.tools import call_runner
 
 CUT_OFF = "#1 approved. It was cut off. No file was changed."
@@ -315,3 +317,61 @@ def test_a_telegram_error_does_not_show_the_token():
     except TelegramError as error:
         assert "very-hidden" not in f"{error!r} {error} {error.__cause__!r}"
         assert "Connection refused" in str(error)  # but the reason: it can be a certificate and not the network
+
+
+@pytest.mark.parametrize("words, names", [
+    ("today.md", ["today.md"]),
+    ("Read notes/today.md, then ~/run.sh. README.MD?", ["notes/today.md", "~/run.sh", "README.MD"]),
+    ("我把它记到today.md里，还有：笔记.md。", ["today.md", "笔记.md"]),
+    ("2026年计划.md 笔记/today.md curri\u0301culum.md", ["2026年计划.md", "笔记/today.md", "curri\u0301culum.md"]),
+    ('"my notes.md", "我的 a.md", output of #2 "python run.py"', ["my notes.md", "我的 a.md", "python run.py"]),
+    ("<b>curr\u00edculum.md</b> & backup.zip:3", ["curr\u00edculum.md", "backup.zip"]),
+    ("a.md, today.md和https://example.com/README.md", ["a.md", "today.md"]),
+    ("https://example.com,today.md", ["today.md"]),
+    ("已把jan@example.pl写进today.md", ["today.md"]),
+    ("www.md", ["www.md"]),
+    ("http://localhost:8000/?file=today.md", ["http://localhost:8000/?file=today.md"])])
+def test_the_name_of_a_file_is_no_link_to_a_web_site(words, names):
+    """Telegram takes today.md for a web address, and .md is an ending that anyone can register."""
+    ours = lambda link: "example.com" in link
+    assert not all(map(ours, links(html.escape(words))))  # so the stand-in would make a link of the name
+    sent = escaped(words)
+    assert all(map(ours, links(sent)))
+    assert [html.unescape(name) for name in re.findall("<code>(.*?)</code>", sent)] == names
+    assert html.unescape(re.sub("</?code>", "", sent)) == words
+
+
+@pytest.mark.parametrize("words, count", [
+    ("https://example.com/README.md, http://example.com/a/b.py?x=1#y.md", 2), ('"see https://example.com/x.md"', 1),
+    ("见https://example.com/第一章：介绍.md。", 1), ("https://example.com/docs，摘要在today.md。", 1),
+    ("jan.k@example.pl and jan@example.md", 2), ("example.com and x.ai", 2), ("www.example.pl/web/a.md", 1),
+    ("today.md.bak, node.js, 3.5, e.g. this, http://localhost:8000", 0)])
+def test_an_address_stays_as_it_is(words, count):
+    assert escaped(words) == html.escape(words) and len(links(escaped(words))) == count
+
+
+@pytest.mark.parametrize("words", ["a" * 4096, "a." * 2048, "\u4e2d" * 4096, '"a' * 2048, '".md' * 1024, "a://" * 1024,
+                                   "http://" * 585, "a@" * 2048])
+def test_no_text_makes_the_search_for_names_slow(words):
+    start = time.process_time()
+    escaped(words)
+    assert time.process_time() - start < 2
+
+
+def test_no_message_makes_a_link_of_a_file(make_rig):
+    """Not a card, not the line about what was sent, not the model's words, and not the words on top of a file."""
+    rig = make_rig(settings='[tools]\nread_file = "ask"')
+    (rig.workspace / "notes.md").write_text("one\n")
+    rig.start_daemon()
+    rig.model.will(tool("read_file", path="notes.md"))
+    rig.model.will(text("In today.md. More: https://example.com/today.md"))
+    rig.telegram.message("please")
+    card = rig.card()
+    assert card["names"] == ["notes.md", "notes.md"] and not card["links"]  # the path, and the file that it leads to
+    rig.telegram.tap(card["approve"])
+    answer = rig.said("More: ", card["next"])
+    assert answer["text"].startswith("<blockquote>Sent to 127.0.0.1: &quot;notes.md&quot;. /sent_")
+    assert answer["names"] == ["notes.md", "today.md"] and answer["links"] == ["https://example.com/today.md"]
+    rig.daemon.phone.send("In today.md.", "long " * 1000)
+    file = rig.telegram.sent[-1]
+    assert file["method"] == "sendDocument" and file["names"] == ["today.md"] and not file["links"]

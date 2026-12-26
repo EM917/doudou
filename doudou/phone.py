@@ -18,6 +18,21 @@ UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u1
 # Telegram refuses a message that has nothing but these, because a phone would show it as empty.
 BLANK = re.compile("[\\s\0-\x1f\u030a\u0333\u033f\u180e\u200b-\u200f\u202a-\u202e\u2800\ufeff\ufffc\U000e0000-\U000e007f]*")
 GAP = re.compile(" {40,}")  # enough to push the rest of a line off a small screen
+# Telegram makes a link of today.md, because a web address can end in .md too, and that link leads to a stranger's site.
+# These are the usual endings of files that do so.
+ENDING = r"\.(?:cc|data|inc|java|map|md|mk|ml|mm|mov|pid|pl|pm|properties|ps|pub|py|rs|sh|tf|zip)"
+HAN = "[\u3005-\u3007\u3040-\u30ff\u3400-\u9fff]"  # Chinese and Japanese put no space ahead of a name
+PART = "[\\w\u0300-\u036f./~-]"
+REST = r"""[^\s<>"\xab\xbb\u2000-\u200b\u200e\u200f\u2016-\u206f]*"""  # how far Telegram takes a web address
+FILE_NAME = re.compile(rf"""
+    (?:(?:https?|ftp)://[\w:@~-]*|(?<!{PART})www\.[A-Z0-9-]+)  # what is clearly a web address stays a link
+        \.[\w.:@~-]*(?:[/?\#]{REST})?
+    |(?<![A-Z0-9_.+-])[A-Z0-9_.+-]++@[A-Z0-9_.-]+  # and so does a mail address
+    |(?P<name>(?<=")[^":@\n]*{ENDING}(?=")  # in quotes: all of it, also with spaces
+        |(?<![A-Z])[A-Z]++://{REST}{ENDING}(?![A-Z0-9_-])  # any other address, like one on this computer
+        |(?:(?<!{PART})|(?<={HAN})(?=[A-Za-z0-9]))(?:{HAN}(?![A-Za-z0-9])|(?!{HAN}){PART})*
+            {ENDING}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_]))
+    """, re.VERBOSE | re.IGNORECASE)
 
 
 class TelegramError(Exception):
@@ -39,6 +54,16 @@ def visible(text):
     text = UNSEEN.sub(lambda found: f"<U+{ord(found[0]):04X}>", text)
     text = "".join(c if c == "\n" or c.isprintable() else f"<U+{ord(c):04X}>" for c in text)
     return GAP.sub(lambda found: f"<U+0020 x {len(found[0])}>", text)
+
+
+def escaped(text):
+    """Text as HTML for Telegram, with the names of files in fixed width, where it makes no links."""
+    parts, at = [], 0
+    for found in FILE_NAME.finditer(text):
+        if name := found["name"]:
+            parts += html.escape(text[at:found.start()]), f"<code>{html.escape(name)}</code>"
+            at = found.end()
+    return "".join([*parts, html.escape(text[at:])])
 
 
 def marked(text):
@@ -119,10 +144,9 @@ class Phone:
         if units(f"{whole}\n{block}") > MESSAGE_UNITS:
             note = "Too long for one message. The full text is in this file."
             head = whole if units(f"{whole}\n{note}") <= CAPTION_UNITS else whole.split("\n")[0][:CAPTION_UNITS // 4]
-            about = {"caption": f"{head}\n{note}"}
-            if quote:
-                about = {"caption": f"<blockquote>{html.escape(head)}</blockquote>\n{note}", "parse_mode": "HTML"}
-            elif answer:  # with its own beginning on top, it could pass for the file of a card
+            top = f"<blockquote>{escaped(head)}</blockquote>" if quote else escaped(head)
+            about = {"caption": f"{top}\n{note}", "parse_mode": "HTML"}
+            if answer:  # with its own beginning on top, it could pass for the file of a card
                 about = {"caption": "The answer is too long for one message. It is in this file."}
             number = self.call("sendDocument", {"chat_id": self.chat, **about}, file=f"{whole}\n{block}",
                                name="answer.txt" if answer else "message.txt")["message_id"]
@@ -131,7 +155,7 @@ class Phone:
             text = f"{text}\nThe full text is in the file above. Read it before you tap."
             block = f"{fitted(short, MESSAGE_UNITS - units(text))}\n(end)" if short else ""
         params = {"chat_id": self.chat, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True},
-                  "text": (quote and f"<blockquote>{html.escape(quote)}</blockquote>\n") + html.escape(text)
+                  "text": (quote and f"<blockquote>{escaped(quote)}</blockquote>\n") + escaped(text)
                   + (block and f"\n<pre>{html.escape(block)}</pre>")}
         if buttons:
             params["reply_markup"] = {"inline_keyboard": [
