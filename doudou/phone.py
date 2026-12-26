@@ -10,6 +10,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
+FILE_BYTES = 50 << 20  # the largest file that a bot may send
+PAUSES = 2, 10, 60  # seconds before each further try to send something
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
 UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
                     "\U00013441\U00013442\U00016fe4\U0001d159\U000e0100-\U000e01ef]|<(?=U\\+)")  # and a fake <U+...>
@@ -22,6 +24,10 @@ class TelegramError(Exception):
         self.code = code
 
 
+class TooLarge(Exception):
+    """Telegram would never take this card, so it was not made."""
+
+
 def units(text):
     return len(text.encode("utf-16-le")) // 2
 
@@ -31,6 +37,29 @@ def visible(text):
     text = UNSEEN.sub(lambda found: f"<U+{ord(found[0]):04X}>", text)
     text = "".join(c if c == "\n" or c.isprintable() else f"<U+{ord(c):04X}>" for c in text)
     return GAP.sub(lambda found: f"<U+0020 x {len(found[0])}>", text)
+
+
+def marked(text):
+    """Give each line of a quoted text a mark, so that none can pass for a line of the message around it."""
+    return "| " + text.replace("\n", "\n| ")
+
+
+def size_on_card(text):
+    """How many bytes a text has once it is visible and marked. It is looked at in pieces, because visible() takes up
+    to 70 times as much memory as a text has bytes."""
+    piece = 1 << 20
+    return 2 * text.count("\n") + sum(len(visible(text[at:at + piece]).encode()) for at in range(0, len(text), piece))
+
+
+def fitted(lines, room):
+    """As many of these lines as there is room for, marked, and how many are missing."""
+    kept = []
+    for line in lines:
+        room -= units(line) + 3
+        if room < 60:
+            return marked("\n".join([*kept, f"(and {len(lines) - len(kept)} more, only in the file)"]))
+        kept.append(line)
+    return marked("\n".join(kept))
 
 
 class Phone:
@@ -65,35 +94,43 @@ class Phone:
                     time.sleep(wait)
                     continue
                 raise TelegramError(error.code, answer.get("description", "no description")) from None
-            except Exception as error:  # no network, a timeout, half an answer, or one that is not from Telegram
+            except urllib.error.URLError as error:  # no connection; the reason does not hold the address with the token
+                raise TelegramError(0, error.reason) from None
+            except Exception as error:  # a timeout, half an answer, or one that is not from Telegram
                 raise TelegramError(0, type(error).__name__) from None
 
-    def updates(self, offset):
-        return self.call("getUpdates", {"offset": offset, "timeout": 50,
-                                        "allowed_updates": ["message", "callback_query"]}, timeout=70)
+    def updates(self, offset, wait=50):
+        return self.call("getUpdates", {"offset": offset, "timeout": wait,
+                                        "allowed_updates": ["message", "callback_query"]}, timeout=wait + 20)
 
     def send(self, *args, **options):
-        """Send a message, and return its number or raise the error."""
-        return self.line.submit(self._send, *args, **options).result()
+        """Send a message and return its number, or raise if Telegram does not take it."""
+        if (number := self.tell(*args, **options).result()) is None:
+            raise TelegramError(0, "a card could not be sent")
+        return number
 
-    def _send(self, text, block="", buttons=None):
-        """Send `text`, then `block` in fixed width. If it does not fit in one message, send it all as a file."""
-        params = {"chat_id": self.chat}
+    def _send(self, text, block="", buttons=None, short=()):
+        """Send `text`, then `block` in fixed width. If it does not fit in one message, send it all as a file. Buttons
+        never hang on a file: they come after it, on a message with `text` and the lines of `short` that fit."""
+        if units(f"{text}\n{block}") > MESSAGE_UNITS:
+            note = "Too long for one message. The full text is in this file."
+            head = text if units(f"{text}\n{note}") <= CAPTION_UNITS else text.split("\n")[0][:CAPTION_UNITS // 4]
+            number = self.call("sendDocument", {"chat_id": self.chat, "caption": f"{head}\n{note}"},
+                               file=f"{text}\n{block}")["message_id"]
+            if not buttons:
+                return number
+            text = f"{text}\nThe full text is in the file above. Read it before you tap."
+            block = f"{fitted(short, MESSAGE_UNITS - units(text))}\n(end)" if short else ""
+        params = {"chat_id": self.chat, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True},
+                  "text": html.escape(text) + (block and f"\n<pre>{html.escape(block)}</pre>")}
         if buttons:
             params["reply_markup"] = {"inline_keyboard": [
                 [{"text": label, "callback_data": data} for label, data in buttons]]}
-        if units(f"{text}\n{block}") <= MESSAGE_UNITS:
-            block = block and f"\n<pre>{html.escape(block)}</pre>"
-            return self.call("sendMessage", params | {
-                "text": html.escape(text) + block, "parse_mode": "HTML",
-                "link_preview_options": {"is_disabled": True}})["message_id"]
-        note = "Too long for one message. The full text is in this file."
-        caption = f"{text}\n{note}" if units(f"{text}\n{note}") <= CAPTION_UNITS else note
-        return self.call("sendDocument", params | {"caption": caption}, file=f"{text}\n{block}")["message_id"]
+        return self.call("sendMessage", params)["message_id"]
 
     def tell(self, *args, **options):
         """Send a message that nothing waits for, so that /stop is heard while Telegram asks for a pause."""
-        self.line.submit(self._try, self._send, *args, **options)
+        return self.line.submit(self._try, self._send, *args, **options)  # its result is None if that failed
 
     def remove_buttons(self, message):
         self.line.submit(self._try, self.call, "editMessageReplyMarkup", {"chat_id": self.chat, "message_id": message})
@@ -103,8 +140,14 @@ class Phone:
 
     @staticmethod
     def _try(call, *args, **options):
-        try:
-            call(*args, **options)
-        except Exception as error:  # say so in the daemon's output and go on
-            print(f"daemon: {error if isinstance(error, TelegramError) else type(error).__name__}",
-                  file=sys.stderr, flush=True)
+        """Try again if Telegram could not be reached or has a problem of its own. If just the answer was lost, the
+        message comes twice. That does less harm than a reminder that never comes."""
+        for pause in (*PAUSES, None):
+            try:
+                return call(*args, **options)
+            except Exception as error:  # say so in the daemon's output and go on
+                known = isinstance(error, TelegramError)
+                print(f"daemon: {error if known else type(error).__name__}", file=sys.stderr, flush=True)
+                if pause is None or not known or 400 <= error.code < 429:  # it would refuse the same message again
+                    return
+            time.sleep(pause)

@@ -1,7 +1,7 @@
 # Copy to config.toml, fill in, and run: chmod 600 config.toml
 
 # Your numeric Telegram user id. Updates from anyone else are dropped.
-allowed_user_id = 0
+allowed_user_id = 1  # nobody, until Doudou prints yours (Quick start, step 5)
 
 # The models you trust. The phone can switch between these and no others; a fresh install starts with the top one.
 #   "claude-..."  goes to the Claude API: https://platform.claude.com/docs/en/about-claude/models/overview
@@ -11,14 +11,29 @@ models = ["claude-opus-5-6"]
 # true: refuse to start if a model in the list is not on this computer.
 local_only = false
 
-# No answer to an approval card in this many seconds means no.
+# No answer to an approval card in this many seconds means no. The card that keeps a command's changes waits an hour.
 approval_timeout_seconds = 300
 
-# Where Ollama listens. It has to be this computer. In Docker, use http://host.docker.internal:11434
-# ollama_url = "http://127.0.0.1:11434"
+# Your time zone, for reminders, for all times that Doudou shows, and for the date and time that the model gets: a name
+# like "America/Los_Angeles", from the column "TZ identifier" of
+# https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+timezone = "UTC"
 
-# What each tool may do. The phone can make these stricter, never looser.
+# Only if Ollama listens on another port than 11434. It has to be this computer: 127.0.0.1, or host.docker.internal if
+# Doudou runs in Docker.
+# ollama_url = "http://127.0.0.1:11435"
+
+# What each tool may do. The phone can make these stricter, never looser. Whatever stands here, files in the folder
+# workspace/private/ go to no cloud model and to no command.
 [tools]
-read_file = "log"    # "log": runs without asking, and is logged. "ask": waits for your Approve. "off"
-write_file = "ask"   # "ask" or "off"
-run_command = "ask"  # "ask" or "off"
+# "log" runs without asking, and is logged. "ask" waits for your Approve each time. "off" is off.
+# "first" asks before the first time that a file goes to a company, by your records. After that it is like "log",
+# until a command, /undo or a local model changes that file.
+read_file = "first"  # "log", "first", "ask" or "off". Without this line: "log"
+write_file = "ask"   # "ask" or "off". With "off", nothing that a command changes can be kept either
+run_command = "ask"  # "ask" or "off". Commands run on a copy of your files, and only in Docker
+# A web search needs a Claude model, and its question goes to Anthropic. If Doudou sees a web address in it, it waits
+# for your Approve in any case.
+web_search = "log"   # "log": searches without asking, and is logged. "ask" or "off". Without this line: "ask"
+# Reminders, and requests that start at a set time. A request always waits for your Approve before it is planned.
+plan = "log"         # "log": sets a reminder without asking, and is logged. "ask" or "off". Without this line: "ask"

@@ -1,5 +1,6 @@
 """Stand-ins for the two outside services, Telegram and the model API, as real HTTP servers on localhost."""
 import email
+import itertools
 import json
 import re
 import threading
@@ -49,6 +50,8 @@ def cleaned(text):
 class FakeTelegram(Server):
     def __init__(self):
         self.updates, self.sent, self.failing, self.closed = [], [], {}, False
+        self.numbers = itertools.count(1)  # of messages; both sides together, as in a real chat with a bot
+        self.hold = None  # how many seconds the latest request for updates was ready to wait
         self.confirmed = 0  # a request for update 5 confirms those before it, and they are not sent again
         super().__init__()
 
@@ -67,26 +70,28 @@ class FakeTelegram(Server):
             if method == "getUpdates":
                 if self.closed:
                     return handler.reply(401, b'{"ok": false, "description": "Unauthorized"}')
-                self.confirmed = max(self.confirmed, params["offset"])
+                self.confirmed, self.hold = max(self.confirmed, params["offset"]), params["timeout"]
                 fresh = lambda: [u for u in self.updates if u["update_id"] >= self.confirmed]
-                self.changed.wait_for(lambda: fresh() or self.closed, timeout=0.2)
+                self.changed.wait_for(lambda: fresh() or self.closed, timeout=min(0.2, params["timeout"]))
                 return handler.reply(200, json.dumps({"ok": True, "result": fresh()}).encode())
             if self.failing.get(method):
                 code, extra = self.failing[method].pop(0)
                 return handler.reply(code, json.dumps({"ok": False, "description": "test", **extra}).encode())
             if "text" in params:
                 params["text"] = cleaned(params["text"])
-            self.sent.append({"method": method, "document": document, **params})
+            number = next(self.numbers)
+            self.sent.append({"method": method, "document": document, "number": number, **params})
             self.changed.notify_all()
-            handler.reply(200, json.dumps({"ok": True, "result": {"message_id": len(self.sent)}}).encode())
+            handler.reply(200, json.dumps({"ok": True, "result": {"message_id": number}}).encode())
 
     def push(self, **update):
         with self.changed:
             self.updates.append({"update_id": len(self.updates) + 1, **update})
             self.changed.notify_all()
 
-    def message(self, text, sender=OWNER, chat=None):
-        self.push(message={"message_id": 1, "from": {"id": sender}, "chat": {"id": chat or sender}, "text": text})
+    def message(self, text, sender=OWNER, chat=None, **more):
+        self.push(message={"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": chat or sender},
+                           "text": text, **more})
 
     def tap(self, data, sender=OWNER):
         self.push(callback_query={"id": "tap", "from": {"id": sender}, "data": data})
@@ -100,6 +105,15 @@ class FakeTelegram(Server):
             return found
 
 
+def timeless(messages):
+    """The messages, without the line that tells the model the time. Each one from the owner has to start with it."""
+    owners = [message for message in messages if isinstance(message["content"], str)]
+    line = re.compile(r"\[[A-Z][a-z]+day, \d{4}-\d\d-\d\d \d\d:\d\d, [\w/]+\]\n")
+    assert owners and all(line.match(message["content"]) for message in owners), owners
+    return [{**message, "content": line.sub("", message["content"], count=1)} if message in owners else message
+            for message in messages]
+
+
 def text(content):
     return {"type": "text", "text": content}
 
@@ -109,20 +123,32 @@ def thinking(signature):
 
 
 def tool(name, /, **args):
-    return {"type": "tool_use", "name": name, "input": args}
+    """A call by the model. A command works on the whole workspace if the test names no folder."""
+    return {"type": "tool_use", "name": name, "input": {"folder": "."} | args if name == "run_command" else args}
+
+
+def lookup(name, result, /, **args):
+    """What a server tool leaves in a reply: the call and its result. Both have the same number."""
+    number, caller = f"srvtoolu_{time.monotonic_ns()}", {"type": "direct"}
+    return ({"type": "server_tool_use", "id": number, "name": name, "input": args, "caller": caller},
+            {"type": f"{name}_tool_result", "tool_use_id": number, "content": result, "caller": caller})
+
+
+def cited(content, *citations):
+    return {"type": "text", "text": content, "citations": list(citations)}
 
 
 class FakeModel(Server):
-    """Plays a list of replies. A reply is (blocks, stop_reason), or a function that answers the request itself.
+    """Plays a list of replies. A reply is what stream() takes, or a function that answers the request itself.
     Stands in for Ollama too: `details` is what its /api/show says about a model."""
 
     def __init__(self):
         self.replies, self.requests, self.headers, self.details = [], [], [], {}
         super().__init__()
 
-    def will(self, *blocks, stop=None):
+    def will(self, *blocks, stop=None, usage=None):
         stop = stop or ("tool_use" if blocks[-1]["type"] == "tool_use" else "end_turn")
-        self.replies.append((blocks, stop))
+        self.replies.append((blocks, stop, usage))
 
     def will_fail(self, code, kind, message="test"):
         body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
@@ -149,26 +175,30 @@ class FakeModel(Server):
         return [block for block in self.requests[-1]["messages"][-1]["content"] if block["type"] == "tool_result"]
 
 
-def stream(blocks, stop):
-    """The server-sent events of one Messages API reply."""
+def stream(blocks, stop, final=None):
+    """The server-sent events of one Messages API reply. `final` has the token counts at its end."""
     usage = {"input_tokens": 1, "output_tokens": 1}
     events = [{"type": "message_start", "message": {
         "id": "msg_test", "type": "message", "role": "assistant", "model": "test", "content": [],
         "stop_reason": None, "stop_sequence": None, "usage": usage}}]
     for index, block in enumerate(blocks):
+        more = [{"type": "citations_delta", "citation": citation} for citation in block.get("citations", ())]
         if block["type"] == "text":
             start, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": block["text"]}
         elif block["type"] == "thinking":
             start = {"type": "thinking", "thinking": "", "signature": ""}
             delta = {"type": "signature_delta", "signature": block["signature"]}
+        elif block["type"].endswith("_tool_result"):  # comes in one piece
+            start, delta = block, None
         else:
-            start = {"type": "tool_use", "id": f"toolu_{time.monotonic_ns()}_{index}", "name": block["name"], "input": {}}
+            start = {"id": f"toolu_{time.monotonic_ns()}_{index}", **block, "input": {}}
+            start.pop("raw", None)
             raw = block.get("raw", json.dumps(block["input"]))
             delta = {"type": "input_json_delta", "partial_json": raw}
         events += [{"type": "content_block_start", "index": index, "content_block": start},
-                   {"type": "content_block_delta", "index": index, "delta": delta},
+                   *({"type": "content_block_delta", "index": index, "delta": part} for part in [delta, *more] if part),
                    {"type": "content_block_stop", "index": index}]
     if stop:
-        events += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": usage},
-                   {"type": "message_stop"}]
+        events += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                    "usage": final or usage}, {"type": "message_stop"}]
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()

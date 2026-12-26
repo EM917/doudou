@@ -1,32 +1,52 @@
-"""The daemon: polls Telegram, answers commands, and runs one agent task at a time.
+"""The daemon: polls Telegram, answers commands, does what is planned, and runs one agent task at a time.
 
 It holds the bot token, the API key, the records and the approval gate. It never
-executes a tool itself; that is the runner's job.
+touches the workspace itself; that is the runner's job. A web search is one more
+request to the Claude API, so it goes out from here.
 
 Usage: python -m doudou.daemon [config.toml]
 """
 import collections
 import fcntl
 import json
+import math
 import os
+import re
 import sys
 import threading
 import time
 import traceback
+import unicodedata
+from datetime import datetime
+from pathlib import Path
 
-from doudou.agent import Agent
+from doudou.agent import Agent, on_phone, source
+from doudou.changes import describe, quote
 from doudou.choices import Choices
-from doudou.config import LEVELS, ConfigError, load
+from doudou.config import LEVELS, NOBODY, OLLAMA, ConfigError, load, outside
 from doudou.gate import Gate
-from doudou.phone import Phone, TelegramError, visible
+from doudou.phone import Phone, TelegramError, marked, visible
+from doudou.plans import Plans
 from doudou.store import Store
 
 HELP = """New conversation. Send me a message to start.
 
-File changes and commands wait for your Approve. /tools shows whether reads do too. Every tool call is logged.
+File changes and commands wait for your Approve, and so do a web search that seems to hold a web address and a request \
+for a set time. /tools shows if reads, other searches and reminders do too. Every tool call is logged.
 
+A command works on a copy. You see what it changed, and keep or discard it. Until then your files are as they were.
+
+Files in the folder private/ go to no cloud model and to no command.
+
+If you write a message while a call waits for your Approve, that denies it, and the model gets your message. \
+The cards of Keep and /undo take no words and wait for your tap.
+
+You can say: remind me tomorrow at three to call the bank.
+
+/undo takes back the latest change to files, /undo 12 that of call 12
 /log shows the last tool calls, /log 12 shows one in full
-/sent shows the last requests to a model, /sent 12 shows one in full
+/sent shows the last requests to a model, /sent 12 shows one in full, /sent notes.txt where that file went
+/plans shows your reminders and the requests for a set time, /plans off 3 removes one
 /model shows the models you trust, /model 2 switches
 /tools shows what each tool may do, and makes it stricter
 /stop cancels the current task and denies anything pending
@@ -35,7 +55,9 @@ File changes and commands wait for your Approve. /tools shows whether reads do t
 /delete erases them, after you confirm"""
 
 PAUSE = 5  # seconds, after Telegram could not be reached
-LOOSEN = "On the computer: edit config.toml, delete data/phone.json and restart the daemon."
+WAIT, SHORT_WAIT = 50, 5  # seconds that Telegram may hold a request for updates; the short one while a task runs
+LOOSEN = ("On the computer: edit config.toml, delete data/phone.json and restart the daemon. That drops all limits set "
+          "on the phone. The model stays.")
 
 
 class Daemon:
@@ -45,7 +67,8 @@ class Daemon:
         self.gate = Gate(config.approval_timeout_seconds)
         self.wipe = Gate(60)  # for the card that /delete sends
         self.choices = Choices(config)
-        self.agent = Agent(config, phone, self.store, self.gate, self.choices)
+        self.plans = Plans(config)
+        self.agent = Agent(config, phone, self.store, self.gate, self.choices, self.plans)
         self.task = None
         self.cancel = threading.Event()
 
@@ -58,14 +81,22 @@ class Daemon:
             self.poll()
 
     def poll(self):
-        calls = ", ".join(f"#{call}" for call in self.store.deny_unanswered())
-        self.phone.tell(f"Doudou started, with a new conversation.\n{self.where()}"
-                        + (f"\nThe daemon restarted. Now denied, and never run: {calls}" if calls else ""))
+        waited, begun = self.store.cut_off()
+        calls = ", ".join(f"#{row['id']}" for row in waited if row["tool"] != "keep")
+        lost = ", ".join(f"#{json.loads(row['args'])['of']}" for row in waited if row["tool"] == "keep")
         print("daemon: polling Telegram", flush=True)
+        if self.owner == NOBODY:  # there is no such chat, so a message to it would only print an error
+            print("daemon: allowed_user_id is still 1. Send your bot a message, and your user id appears here.",
+                  flush=True)
+        else:
+            self.phone.tell(f"Doudou started, with a new conversation.\n{self.where()}"
+                            + (f"\nThe daemon restarted. Now denied, and never run: {calls}" if calls else "")
+                            + (f"\nThe daemon restarted, so what {lost} changed is not kept." if lost else ""))
+            self.work(self.agent.look_back, begun, threading.Event())  # and tell what was sent before the restart
         offset, seen = 0, collections.deque(maxlen=100)
         while True:
             try:
-                updates = self.phone.updates(offset)
+                updates = self.phone.updates(offset, self.patience())
             except TelegramError as error:
                 if error.code in (401, 404):
                     sys.exit("Telegram does not accept the bot token.")
@@ -82,24 +113,68 @@ class Daemon:
                 except Exception as error:  # one odd update must not end the daemon
                     report(error)
                     self.phone.tell(f"Internal error ({type(error).__name__}). Your last message was not handled.")
+            try:  # only now that Telegram has answered: after a sleep the network can take a while to come back
+                self.run_plans()
+            except Exception as error:
+                report(error)
+                self.phone.tell(f"Internal error ({type(error).__name__}). A plan that was due did not run.")
+
+    def next_plan(self):
+        """The plan that is due next, or None. A request has to wait for the task that runs, a message does not."""
+        busy = self.busy()
+        plans = [plan for plan in self.plans.all if plan.kind == "message" or not busy]
+        return min(plans, key=lambda plan: self.plans.left(plan.when), default=None) if self.may_run_plans() else None
+
+    def may_run_plans(self):
+        return self.choices.level("plan") != "off"
+
+    def patience(self):
+        """How long to wait for updates: until the next plan is due, and never long while a task runs, because it can
+        set a plan for the next minute and it can hold up a request."""
+        most = SHORT_WAIT if self.busy() else WAIT
+        plan = self.next_plan()
+        return max(0, min(most, math.ceil(self.plans.left(plan.when)))) if plan else most
+
+    def run_plans(self):
+        """Send or start what is due. The next time is saved before that. So if the daemon dies in between, this one
+        time is lost. The other way round it would come twice, and a request that runs twice can do harm."""
+        while (plan := self.next_plan()) and self.plans.left(plan.when) <= 0:
+            self.plans.move_on(plan)
+            overdue, text = self.plans.overdue(plan), marked(visible(plan.text))
+            local, model = plan.model.startswith(OLLAMA), self.agent.models[self.choices.model]
+            if plan.kind == "message":
+                self.phone.tell(f"Reminder {plan.number}, set by {plan.model} on {plan.made}{overdue}:", text)
+            elif local and not model.local:
+                self.phone.tell(f"Plan {plan.number} did not start. {plan.model} wrote it, and it may have read "
+                                f"private/. Now it would go to {model.host}. If you want that, send it yourself:", text)
+            else:
+                self.agent.start_over()
+                self.phone.tell(f"Plan {plan.number}, {plan.rhythm}{overdue}: this request starts now, in a new "
+                                f"conversation.\n{self.where()}", text)
+                self.agent.news = self.plans.note(plan, self.agent.model)
+                self.agent.searched = any(each.web for each in (plan, *self.plans.today(plan)))
+                self.begin(self.agent.run, plan.text)
 
     def handle(self, update):
         tap, message = update.get("callback_query"), update.get("message")
         sender = (tap or message or {}).get("from", {}).get("id")
         if sender != self.owner:
-            print(f"daemon: dropped an update from user id {sender}", flush=True)
+            print(f"daemon: dropped an update from user id {sender}"
+                  + (f". If you sent it, write allowed_user_id = {sender} in config.toml and restart the daemon."
+                     if sender and self.owner == NOBODY else ""), flush=True)
         elif tap:
             data = tap.get("data", "")
             decision = self.gate.tap(data)
-            if decision is None and (wipe := self.wipe.tap(data)):
-                decision = self.delete() if wipe == "approved" else "Nothing was deleted."
+            if decision is None and (decision := self.wipe.tap(data)) in ("approved", "denied by the owner"):
+                decision = self.delete() if decision == "approved" else "Nothing was deleted."
                 self.phone.tell(decision)
             self.phone.answer_tap(tap["id"], decision or "This card was already used or has expired.")
         elif message["chat"]["id"] == self.owner:  # a chat with the bot has the user's own id; a group does not
-            if "forward_origin" in message:
-                self.phone.tell("Not read: a forwarded message is not your own words. You can paste its text.")
+            if "forward_origin" in message or "via_bot" in message:  # via_bot: picked from what another bot offered
+                self.phone.tell("Not read: a forwarded message, or one that another bot wrote, is not your own words. "
+                                "You can paste its text.")
             else:
-                self.command(message.get("text", ""))
+                self.command(message.get("text", ""), message.get("date", 0), message["message_id"])
 
     def busy(self):
         return self.task is not None and self.task.is_alive()
@@ -107,8 +182,9 @@ class Daemon:
     def where(self):
         return f"Model: {self.agent.model.name}\nRequests go to: {self.agent.model.host}"
 
-    def command(self, text):
-        name, _, rest = text.strip().partition(" ")
+    def command(self, text, sent, number):
+        # A tap on /undo_12 sends just that.
+        name, _, rest = re.sub(r"\A/(undo|log|sent)_", r"/\1 ", text.strip()).partition(" ")
         rest = rest.strip()
         if name == "/stop":
             self.cancel.set()
@@ -117,37 +193,93 @@ class Daemon:
             self.phone.tell("Stopping. Anything pending is denied." if self.busy() else "Nothing is running.")
         elif name == "/log":
             self.show_log(rest.lstrip("#"))
-        elif name == "/sent":
+        elif name == "/sent" and (not rest or rest.lstrip("#").isdecimal()):
             self.show_sent(rest.lstrip("#"))
         elif name == "/tools":
             self.set_tool(rest.split())
+        elif name == "/plans":
+            self.remove_plan(rest) if rest else self.show_plans()
         elif name == "/model" and not rest:
             models = "\n".join(f"{number} {model.name} at {model.host}"
                                for number, model in enumerate(self.agent.models.values(), 1))
             self.phone.tell(f"{self.where()}\n\n{models}\n\n/model and a number switches, and starts a new "
                             "conversation. To add a model, edit config.toml on the computer.")
         elif name == "/export":
-            self.phone.tell(f"Written on the computer, and not sent here:\n{self.store.export()}")
+            folder = self.store.export(f"{self.plans.now():%Y-%m-%d-%H%M%S}")
+            self.phone.tell(f"Written on the computer, and not sent here:\n{outside(str(folder))}")
         elif self.busy():
-            self.phone.tell("Still working on your last message. /stop cancels it.")
+            words = name and not name.startswith("/")
+            taken = self.gate.answer(self.plans.late(sent) + text, number) if words else None
+            if taken is False:
+                self.phone.tell("You wrote this before the card that is waiting now, so it was not read. If you send "
+                                "it again, that denies the call, and the model gets your message.")
+            elif not taken:
+                state = ("A card is waiting for your tap" if self.gate.pending
+                         else "A task is still running")
+                self.phone.tell(f"{state}, so this was not read. Send it again later, or cancel the task with /stop.")
         elif name == "/model":
             self.switch_model(rest)
         elif name == "/delete":
             approval = self.wipe.open(b"delete")
-            self.phone.tell("Erase the log, the record of sent requests and this conversation from the computer?\n"
-                            "This cannot be undone. It does not touch your workspace, your exports or your tool "
-                            "settings, nor the copies that Telegram and a cloud model's provider hold.",
-                            buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))])
+            self.phone.tell("Erase the log, the record of requests and replies, the changes for /undo and this "
+                            "conversation from the computer?\n"
+                            "This cannot be undone. It does not touch your workspace, your exports, your plans or "
+                            "your tool settings, nor the copies that Telegram and a cloud model's provider hold.",
+                            buttons=[("Erase", approval.button("a")), ("Keep", approval.button("d"))]
+                            ).add_done_callback(lambda _: on_phone(approval))
+        elif name == "/sent":
+            self.begin(self.trace, rest)
+        elif name == "/undo":
+            self.undo(rest.lstrip("#"))
         elif name == "/start":
             self.agent.start_over()
             self.phone.tell(HELP)
         elif not name or name.startswith("/"):
             self.phone.tell("I can read text messages and these commands: "
-                            "/start /log /sent /model /tools /stop /export /delete")
+                            "/start /undo /log /sent /plans /model /tools /stop /export /delete")
         else:
-            self.cancel = threading.Event()
-            self.task = threading.Thread(target=self.work, args=(text, self.cancel), daemon=True)
-            self.task.start()
+            self.wipe.settle("denied by the owner")  # the card of /delete: a message in place of a tap is no Erase
+            self.begin(self.agent.run, self.plans.late(sent) + text)
+
+    def begin(self, job, what):
+        self.cancel = threading.Event()
+        self.task = threading.Thread(target=self.work, args=(job, what, self.cancel), daemon=True)
+        self.task.start()
+
+    def undo(self, number):
+        if number and not number.isdecimal():
+            return self.phone.tell("Write it like this: /undo 12")
+        row = self.store.undoable(int(number) if number else None)
+        if row:
+            self.begin(self.agent.undo, row)
+        elif not number:
+            self.phone.tell("No change is kept, so there is nothing to take back. " + (
+                "What an older Doudou replaced is in /export." if self.store.recent("replaced", 1) else
+                "/delete erases them."))
+        elif not self.store.get("calls", int(number)):
+            self.phone.tell(f"There is no call {number}. /delete erases the calls and their changes.")
+        else:
+            self.phone.tell(f"#{number} changed no file, or an older Doudou ran it. What that one replaced is in "
+                            f"/export. /log_{number} says more.")
+
+    def remove_plan(self, words):
+        verb, _, number = words.partition(" ")
+        number = number.strip().lstrip("#")
+        plan = next((plan for plan in self.plans.all if str(plan.number) == number), None)
+        if verb != "off" or not number.isdecimal():
+            self.phone.tell("Write it like this: /plans off 3")
+        elif not plan:
+            self.phone.tell(f"There is no plan {number}. /plans lists them.")
+        else:
+            self.plans.remove(plan)
+            self.phone.tell(f"Plan {number} is removed: {plan.rhythm}.")
+
+    def show_plans(self):
+        plans = [f"Plan {plan.number}: {plan.day}, {plan.repeat}\n{plan.kind}, set by {plan.model} on {plan.made}\n"
+                 f"{marked(visible(plan.text))}" for plan in sorted(self.plans.all, key=lambda plan: plan.at)]
+        off = "" if self.may_run_plans() else f"\nThe tool plan is off, so none of these runs. {LOOSEN}"
+        self.phone.tell(f"Your plans, {self.plans.zone.key} time. /plans off and a number removes one.{off}",
+                        "\n\n".join(plans) or "(none)")
 
     def switch_model(self, number):
         names = list(self.agent.models)
@@ -167,35 +299,86 @@ class Daemon:
                 return self.phone.tell(f"Nothing changed. The phone can only make a tool stricter. {LOOSEN}")
             if level == "off":
                 self.gate.settle("denied: a tool was turned off")
-        lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})" for tool, levels in LEVELS.items()]
+        known = [tool["name"] for tool in self.agent.known]
+        lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})"
+                 + ("" if tool in known else ", but only in Docker" if tool == "run_command" else
+                    ", but not with a local model") for tool, levels in LEVELS.items()]
+        if not self.may_run_plans():
+            lines.append("While plan is off, nothing that is planned runs either. /plans shows what there is.")
         self.phone.tell("\n".join([*lines, "\n/tools read_file ask makes that tool stricter. To loosen one:", LOOSEN]))
 
     def delete(self):
         if self.busy():
             return "Still working. Nothing was deleted. Send /stop, then /delete again."
+        self.agent.told = False
+        if self.agent.look_again(threading.Event()):
+            return ("Nothing was deleted. A change may have been cut off, and only the records can take it back. See "
+                    "the message above, then send /delete again.")
         self.store.clear()
         self.agent.start_over()
-        return "Erased. This is a new conversation."
+        return ("Erased. This is a new conversation. Calls and requests count from 1 again, so a number in an older "
+                "message does not fit any more.")
 
-    def work(self, text, cancel):
+    def work(self, job, what, cancel):
         try:
-            self.agent.run(text, cancel)
+            job(what, cancel)
         except Exception as error:  # report it and stay up; the gate has already denied what was pending
             report(error)
-            self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.")
+            lost = "\nThe model did not get your last message. Send it again." if self.agent.words else ""
+            self.phone.tell(f"Internal error ({type(error).__name__}). The task ended. /log shows what ran.{lost}")
+        finally:
+            self.agent.receipt()  # what no answer has told, after an error or /stop
+
+    def trace(self, path, cancel):
+        """Where a file went, by the record. No model is asked."""
+        self.agent.told = False
+        path, went = re.sub(r'\A["“”](.+)["“”]\Z', r"\1", path), self.store.went()
+        path = next((row["path"] for row in went if visible(quote(row["path"]))[1:-1] == path), path)  # from a receipt
+        now, asked = self.agent.find("where", path, True, cancel)
+        path, lines, printed = now.get("real") or os.path.normpath(path), [], {}
+        if asked["private"]:  # ask again by its real name: a link in private/ can lead out of it
+            _, asked = self.agent.find("where", path, True, cancel)
+        for row in went:
+            if folded(row["path"]) == folded(path):
+                name = "" if row["path"] == path else f", as {visible(quote(row['path']))}"
+                first, last = (f"/sent_{row[key]} {self.clock(self.store.get('sent', row[key])['at'])}"
+                               for key in ("first", "last"))
+                again = f". It may have gone again with /sent_{row['latest']}" * (row["latest"] > row["last"])
+                lines.append(f"{to(row)} by read_file{name}: first {first}, last {last}{again}")
+        if now["ok"] is False and not (lines or self.agent.told or cancel.is_set() or "not a text" in now["text"]):
+            lines.append("There is no file with this name now, and the record has none either. Write the path as a "
+                         "receipt shows it.")
+        always = folded(path).split("/")[0] == "private"  # and no command ever gets a copy of that
+        for row in () if always else self.store.outputs():
+            if Path(folded(path)).is_relative_to(folded(os.path.normpath(json.loads(row["args"])["folder"]))):
+                printed.setdefault(to(row), []).append(f"/log_{row['call']}")
+        closed = (". This path is closed now, like private/. If it was closed then too, it was not in the copy."
+                  if asked["private"] else "")  # by a link, and the record does not say since when
+        lines += [f"{where}: what these commands printed. They worked on a copy of a folder that this path is in: "
+                  f"{' '.join(calls)}{closed}" for where, calls in printed.items()]
+        self.phone.tell("\n".join([
+            f"Where {visible(quote(path))} went:", *(lines or ["To no company under this name, by the record."]),
+            "The record goes by name: it does not know what a file was called before, or a copy of it. Nor does it "
+            "know what you pasted, what a model wrote itself, or what was sent before this version of Doudou. "
+            "Telegram got what cards and answers showed."]))
+
+    def clock(self, seconds):
+        return f"{datetime.fromtimestamp(seconds, self.plans.zone):%Y-%m-%d %H:%M:%S %Z}" if seconds else "-"
 
     def show_log(self, number):
         if not number:
-            lines = [f"#{row['id']} {clock(row['asked'])} {brief(row['tool'])}: {outcome(row)}\n  {brief(row['args'])}"
-                     for row in reversed(self.store.recent("calls"))]
+            lines = [f"#{row['id']} {self.clock(row['asked'])} {brief(row['tool'])}: {outcome(row)}\n"
+                     f"  {brief(row['args'])}" for row in reversed(self.store.recent("calls"))]
             self.phone.tell("Last tool calls. /log and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("calls", int(number)):
             self.phone.tell(f"#{row['id']} {outcome(row)}\nTool: {visible(brief(row['tool']))}\n"
-                            f"Model: {row['model']} at {row['host']}\nAsked: {clock(row['asked'])}\n"
-                            f"Decided: {clock(row['decided'])}\nStarted: {clock(row['started'])}\n"
-                            f"Finished: {clock(row['finished'])}\nDigest: {row['digest'] or '-'}",
-                            visible(f"arguments:\n{row['args']}\n\nresult:\n{row['result'] or '-'}"))
+                            f"{source(row)}\nAsked: {self.clock(row['asked'])}\n"
+                            f"Decided: {self.clock(row['decided'])}\nStarted: {self.clock(row['started'])}\n"
+                            f"Finished: {self.clock(row['finished'])}\nDigest: {row['digest'] or '-'}",
+                            visible(f"arguments:\n{row['args']}\n\nresult:\n{row['result'] or '-'}" + (
+                                f"\n\nchanges:\n{describe(json.loads(kept['payload'])['args']['changes'])[2]}"
+                                if (kept := self.store.get("changes", row["id"])) else "")))
         else:
             self.phone.tell(f"There is no call {number}.")
 
@@ -204,15 +387,13 @@ class Daemon:
             lines = []
             for row in reversed(self.store.recent("sent")):
                 new = json.loads(row["body"])["messages"]
-                last = new[-1]["content"] if new else "(sent again)"  # the owner's words, or a list of tool results
-                lines.append(f"#{row['id']} {clock(row['at'])} to {row['model']} at {row['host']}: {len(new)} new of "
-                             f"{row['earlier'] + len(new)} messages\n  "
-                             + brief(last if isinstance(last, str) else last[-1]["content"]))
+                lines.append(f"#{row['id']} {self.clock(row['at'])} to {row['model']} at {row['host']}: "
+                             f"{row['earlier'] + len(new)} messages\n  {brief(gist(new))}")
             self.phone.tell("Last requests to a model. /sent and a number shows one in full.",
                             visible("\n".join(lines) or "(none)"))
         elif row := number.isdecimal() and self.store.get("sent", int(number)):
             body = json.dumps(self.store.request(int(number)), ensure_ascii=False, indent=1)
-            self.phone.tell(f"#{row['id']} {clock(row['at'])}\nTo {row['model']} at {row['host']}", visible(body))
+            self.phone.tell(f"#{row['id']} {self.clock(row['at'])}\nTo {row['model']} at {row['host']}", visible(body))
         else:
             self.phone.tell(f"There is no request {number}.")
 
@@ -224,8 +405,32 @@ def report(error):
     print(f"daemon: {type(error).__name__}", file=sys.stderr, flush=True)
 
 
-def clock(seconds):
-    return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(seconds)) if seconds else "-"
+# What Doudou puts on top of the owner's words: the time, and sometimes a note. A question to look up has neither.
+ON_TOP = re.compile(r"\A\[\w+, \d{4}-\d\d-\d\d \d\d:\d\d, [^]\n]+\]\n(\[From Doudou: .*?\]\n\n)*", re.DOTALL)
+
+
+def gist(new):
+    """What a request added: the owner's words or a question to look up, or the last of some tool results. If the owner
+    answered a card in words, those come behind the results."""
+    if not new:
+        return "(sent again)"
+    if new[-1]["role"] == "assistant":  # a paused search, sent back to be finished
+        return "(the search goes on)"
+    last = new[-1]["content"]
+    if isinstance(last, list):
+        if last[-1]["type"] == "tool_result":
+            return last[-1]["content"]
+        last = last[-1]["text"]
+    return ON_TOP.sub("", last)
+
+
+def folded(path):
+    """One spelling for all that are the same file on a Mac: other capitals, or an umlaut typed in another way."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def to(row):
+    return f"{'To' if row['arrived'] else 'May have gone to'} {'your own model at ' * row['local']}{row['host']}"
 
 
 def outcome(row):
@@ -235,6 +440,8 @@ def outcome(row):
         return f"{row['decision']}, not run"
     if row["finished"] is None:
         return f"{row['decision']}, started, no result recorded"
+    if row["ok"] is None:
+        return f"{row['decision']}, end not known"
     return f"{row['decision']}, {'ok' if row['ok'] else 'failed'}, {row['finished'] - row['started']:.1f} s"
 
 
@@ -250,8 +457,8 @@ def main():
     try:
         config = load(sys.argv[1] if len(sys.argv) == 2 else "config.toml")
         daemon = Daemon(config, Phone(config.telegram_token, config.allowed_user_id))
-    except ConfigError as error:
-        sys.exit(str(error))
+    except (ConfigError, OSError) as error:  # OSError: a file that this user cannot open
+        sys.exit(outside(str(error)))
     daemon.run()
 
 
