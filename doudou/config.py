@@ -42,6 +42,7 @@ class Config:
     telegram_token: str = field(repr=False)
     api_key: str = field(repr=False)  # empty when every model is local
     local_only: bool = False
+    show_model: bool = True
     ollama_url: str = OLLAMA_URL
     timezone: str = "UTC"
     tools: dict = field(default_factory=DEFAULTS.copy)
@@ -65,6 +66,7 @@ CHECKS = {  # for each setting, when a value is valid, and what to write in plac
     "approval_timeout_seconds": (lambda value: type(value) is int and 0 < value <= 86_400,
                                  "a number of seconds from 1 to 86400"),
     "local_only": (lambda value: type(value) is bool, "true or false"),
+    "show_model": (lambda value: type(value) is bool, "true or false"),
     "ollama_url": (lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
                    f'the address of Ollama on this computer, like "{OLLAMA_URL}"'),
     "timezone": (lambda value: type(value) is str and value in zoneinfo.available_timezones(),

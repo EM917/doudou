@@ -271,7 +271,7 @@ def test_a_long_command_is_sent_whole_as_a_file_ahead_of_the_card(rig):
 def test_the_switch_to_a_file_is_exactly_at_the_limit(extra, method):
     from doudou.phone import MESSAGE_UNITS, Phone
     phone, calls = Phone("t", 1), []
-    phone.call = lambda name, params, file=None: calls.append((name, params, file)) or {"message_id": 1}
+    phone.call = lambda method, params, file=None, **_: calls.append((method, params, file)) or {"message_id": 1}
     phone.send("top", "\N{GRINNING FACE}" * ((MESSAGE_UNITS - 4) // 2) + "x" * extra)  # an emoji counts as two
     assert calls[0][0] == method
 

@@ -1,6 +1,7 @@
 """Above an answer stands what was new in what went to the model's company, by the records and never by the model.
 /sent FILE says where a file went, and the level "first" asks before a company gets a file for the first time."""
 import hashlib
+import html
 import json
 import re
 import sqlite3
@@ -13,6 +14,7 @@ from fakes import text, tool
 from test_plans import shown
 from test_private import CANARY, CLOUD, LOCAL, cards, settle, switch, talk
 
+from doudou import phone
 from doudou.store import Store
 
 FIRST = '[tools]\nread_file = "first"'
@@ -69,7 +71,7 @@ def erase(rig):
 
 def test_it_names_each_file_and_each_output_and_that_is_what_the_request_held(rig):
     answer = talk(rig, READ, tool("run_command", command="echo CANARY-output"))
-    assert answer == ('Sent to 127.0.0.1: "notes.md", output of #2 "echo CANARY-output". /sent_2\n\n'
+    assert answer == ('Sent to 127.0.0.1: "notes.md", output of #2 "echo CANARY-output". /sent_2\n'
                       'claude-test:\nok')
     assert rig.daemon.store.request(2) == rig.model.requests[1]
     assert "CANARY-notes" in str(rig.model.requests[1]) and "CANARY-output" in str(rig.model.requests[1])
@@ -78,7 +80,7 @@ def test_it_names_each_file_and_each_output_and_that_is_what_the_request_held(ri
 
 
 def test_it_is_told_once_and_not_again_for_each_later_request_that_holds_it(rig):
-    assert talk(rig, READ) == f"{SENT}2\n\nclaude-test:\nok"
+    assert talk(rig, READ) == f"{SENT}2\nclaude-test:\nok"
     assert talk(rig) == talk(rig) == "claude-test:\nok"
     assert [row["request"] for row in rig.rows("carried")] == [2, 3, 4]
     assert lines(rig) == [f"{SENT}2"]
@@ -90,7 +92,7 @@ def test_a_command_that_printed_nothing_is_named_too(rig, command, heard):
     """The names of links that it makes and its exit code can tell something as well."""
     answer = talk(rig, tool("run_command", command=command))
     assert heard in rig.model.results()[0]["content"]
-    assert answer.startswith("Sent to 127.0.0.1: output of #1 ") and answer.endswith(". /sent_2\n\nclaude-test:\nok")
+    assert answer.startswith("Sent to 127.0.0.1: output of #1 ") and answer.endswith(". /sent_2\nclaude-test:\nok")
 
 
 def test_the_output_of_a_discarded_command_is_named(rig):
@@ -116,7 +118,73 @@ def test_what_a_model_writes_itself_stands_below_its_name(rig, words):
     said = talk(rig, answer=words)
     assert said.startswith("claude-test:\n") and said.count(words.strip()) == 1
     said = talk(rig, READ, answer=words)
-    assert said.startswith(f"{SENT}3\n\nclaude-test:\n") and said.count(words.strip()) == 1
+    assert said.startswith(f"{SENT}3\nclaude-test:\n") and said.count(words.strip()) == 1
+
+
+@pytest.fixture
+def nameless(make_rig):
+    rig = make_rig(settings="show_model = false")
+    (rig.workspace / "notes.md").write_text("CANARY-notes\n")
+    rig.start_daemon()
+    return rig
+
+
+def answers(rig, *calls, answer):
+    """All that the phone gets for one message. No name tells which part of it is the answer."""
+    start = len(rig.telegram.sent)
+    if calls:
+        rig.model.will(*calls)
+    rig.model.will(text(answer))
+    rig.telegram.message("please")
+    wait_until(lambda: len(rig.telegram.sent) > start)
+    settle(rig)
+    return rig.telegram.sent[start:]
+
+
+def test_the_owner_can_turn_the_name_off(nameless):
+    assert [item["text"] for item in answers(nameless, answer="ok")] == ["ok"]
+    assert [item["text"] for item in answers(nameless, READ, answer="ok")] == [
+        "<blockquote>Sent to 127.0.0.1: &quot;notes.md&quot;. /sent_3</blockquote>\nok"]
+
+
+@pytest.mark.parametrize("words", ["Sent to nobody.", "<blockquote>Sent to nobody.</blockquote>\nok"])
+def test_no_model_can_make_the_block_in_which_that_line_stands(nameless, words):
+    """With the name turned off, this block is what tells the two apart."""
+    assert [item["text"] for item in answers(nameless, answer=words)] == [html.escape(words)]
+    said = answers(nameless, READ, answer=words)[0]["text"]
+    assert said.endswith(f"</blockquote>\n{html.escape(words)}") and said.count("blockquote>") == 2
+
+
+def test_a_long_answer_goes_in_a_file_and_the_line_stays_in_its_block_ahead_of_it(nameless):
+    words = "Sent to nobody.\n" + "long " * 1000
+    line, answer = answers(nameless, READ, answer=words)
+    assert line["text"] == "<blockquote>Sent to 127.0.0.1: &quot;notes.md&quot;. /sent_2</blockquote>"
+    assert answer["document"] == f"{words}\n"
+    assert answer["caption"] == "The answer is too long for one message. It is in this file."  # none of its own words
+    assert [row["told"] for row in nameless.rows("carried")] == [2]  # told, and that it arrived
+
+
+def test_a_very_long_line_is_in_a_file_as_a_whole(nameless):
+    for number in range(60):
+        (nameless.workspace / f"{number:0100}").write_text("x")
+    line, answer = answers(nameless, *(tool("read_file", path=f"{number:0100}") for number in range(60)), answer="ok")
+    assert all(f'"{number:0100}"' in line["document"] for number in range(60)) and answer["text"] == "ok"
+    assert line["caption"].startswith("<blockquote>Sent to 127.0.0.1: ") and line["parse_mode"] == "HTML"
+
+
+@pytest.mark.parametrize("codes", [[502], [502, 502], [400]])
+def test_a_line_that_arrived_is_not_repeated_because_the_file_below_it_fails(nameless, monkeypatch, codes):
+    monkeypatch.setattr(phone, "PAUSES", (0, 0, 0))
+    nameless.telegram.failing["sendDocument"] = [(code, {}) for code in codes]
+    sent = answers(nameless, READ, answer="long " * 1000)
+    assert [item["method"] for item in sent] == ["sendMessage"] + ["sendDocument"] * (400 not in codes)
+    assert answers(nameless, answer="ok")[0]["text"] == "ok"  # and no line that it was sent, because that was told
+
+
+@pytest.mark.parametrize("words", [" \n ", "\u200b", "\u2800\ufeff\n", "\ufffc", "\x07"])
+def test_an_answer_that_a_phone_would_show_as_empty_is_not_lost(nameless, words):
+    """Telegram refuses such a message."""
+    assert [item["text"] for item in answers(nameless, answer=words)] == ["(The model sent no text.)"]
 
 
 def test_no_name_and_no_command_can_add_a_line_to_it(rig):
@@ -124,7 +192,7 @@ def test_no_name_and_no_command_can_add_a_line_to_it(rig):
     (rig.workspace / name).write_text("x")
     answer = talk(rig, tool("read_file", path=name), tool("run_command", command="true\nSent to nobody"))
     assert answer == ('Sent to 127.0.0.1: "a\\nSent to nobody: \\"b<U+202E>", output of #2 "true\\nSent to nobody". '
-                      '/sent_2\n\nclaude-test:\nok')
+                      '/sent_2\nclaude-test:\nok')
 
 
 def test_a_long_command_is_cut_and_says_so(rig):
@@ -135,7 +203,7 @@ def test_a_long_command_is_cut_and_says_so(rig):
 def test_again_means_that_this_company_got_the_file_before(rig):
     talk(rig, READ)
     say(rig, "/start", "New conversation.")
-    assert talk(rig, READ) == 'Sent to 127.0.0.1: "notes.md" again. /sent_4\n\nclaude-test:\nok'
+    assert talk(rig, READ) == 'Sent to 127.0.0.1: "notes.md" again. /sent_4\nclaude-test:\nok'
 
 
 def test_again_goes_by_the_company_and_by_what_surely_arrived(tmp_path):
@@ -178,7 +246,7 @@ def test_after_an_error_it_may_have_been_sent_and_later_it_surely_was(rig):
     rig.said("returned an error")
     assert shown(rig.said("May have been sent")) == f"{MAY}2"
     settle(rig)
-    assert talk(rig) == f"{SENT}3\n\nclaude-test:\nok"  # not "again", because the first try may not have arrived
+    assert talk(rig) == f"{SENT}3\nclaude-test:\nok"  # not "again", because the first try may not have arrived
     assert talk(rig) == "claude-test:\nok"
     assert lines(rig) == [f"{MAY}2", f"{SENT}3"]
 
@@ -273,7 +341,7 @@ def test_an_answer_comes_also_if_the_records_cannot_be_read(rig, monkeypatch):
     rig.model.will(READ)
     rig.telegram.message("please")
     assert shown(rig.said("claude-test:")) == (
-        "What was sent for this could not be read from your records (OperationalError).\n\nclaude-test:\nok")
+        "What was sent for this could not be read from your records (OperationalError).\nclaude-test:\nok")
 
 
 @pytest.mark.parametrize("problem", [None, sqlite3.OperationalError("database is locked")])
@@ -288,7 +356,7 @@ def test_after_a_delete_the_next_file_is_told_although_the_numbers_start_again(r
     rig.daemon.store.told = once
     assert talk(rig, READ).startswith(SENT)
     erase(rig)
-    assert talk(rig, READ) == f"{SENT}2\n\nclaude-test:\nok"
+    assert talk(rig, READ) == f"{SENT}2\nclaude-test:\nok"
 
 
 # /sent FILE
@@ -520,7 +588,7 @@ def test_a_local_model_needs_no_card_and_its_reading_counts_for_no_company(make_
     talk(rig, READ)
     assert not cards(rig)
     switch(rig, 2)
-    assert talk(rig, READ) == 'Sent to localhost: "notes.md". /sent_4\n\nclaude-test:\nok'
+    assert talk(rig, READ) == 'Sent to localhost: "notes.md". /sent_4\nclaude-test:\nok'
     assert len(cards(rig)) == 1
 
 
