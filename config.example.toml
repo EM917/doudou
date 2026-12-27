@@ -8,6 +8,10 @@ allowed_user_id = 1  # nobody, until Doudou prints yours (Quick start, step 5)
 #   "ollama/..."  goes to Ollama on this computer, for example "ollama/qwen3.5:9b"
 models = ["claude-opus-5-6"]
 
+# The Claude model that looks things up on the web. Without this line, the one you are talking to does. Most of what a
+# search costs is the text of its results, so a cheaper model here saves the most. It also understands less.
+# search_model = "claude-haiku-5-5"
+
 # true: refuse to start if a model in the list is not on this computer.
 local_only = false
 

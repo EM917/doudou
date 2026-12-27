@@ -184,7 +184,9 @@ class Daemon:
         return self.task is not None and self.task.is_alive()
 
     def where(self):
-        return f"Model: {self.agent.model.name}\nRequests go to: {self.agent.model.host}"
+        model, other = self.agent.model, self.agent.looks_up
+        searches = "" if model.local or other is model else f"\nWeb searches go to: {other.name} at {other.host}"
+        return f"Model: {model.name}\nRequests go to: {model.host}{searches}"
 
     def command(self, text, sent, number):
         # A tap on /undo_12 sends just that.

@@ -85,11 +85,14 @@ class Agent:
         self.show_model = config.show_model
         self.choices, self.plans = choices, plans
         self.models = {name: Model(name, config, store, phone.tell) for name in config.models}
+        self.searcher = config.search_model and (self.models.get(config.search_model)
+                                                 or Model(config.search_model, config, store, phone.tell))
         self.start_over()
 
     def start_over(self):
         """Begin a new conversation with the chosen model. A model never gets what was said to another one."""
         self.model = self.models[self.choices.model]
+        self.looks_up = self.searcher or self.model  # who gets the questions of web_search
         self.known = tools_for(self.model)
         self.private = False  # whether a local model got something from private/; later cards say so
         self.searched = False  # whether text from the web is in this conversation; later cards say so
@@ -459,7 +462,8 @@ class Agent:
                 about += ("It can print any file in that copy. What it prints, and the names of links it makes, goes "
                           f"to {self.model.host}.\n")
         elif tool == "web_search":
-            about = f"Goes to: {self.model.name} at {self.model.host}, which searches the web and can open pages\n"
+            about = (f"Goes to: {self.looks_up.name} at {self.looks_up.host}, which searches the web and can open "
+                     "pages\n")
             if holds_address(args["question"]):
                 about += "It can hold a web address. The server behind an address sees all of that address.\n"
             block = args["question"]
@@ -512,7 +516,7 @@ class Agent:
         tool, args = request["tool"], request["args"]
         if tool == "web_search":  # not in the runner, which has no network
             today = f"{self.plans.now():%Y-%m-%d}"
-            reply = search(self.model, args["question"], today, cancel, approved)
+            reply = search(self.looks_up, args["question"], today, cancel, approved)
             self.searched |= reply["web"]
         elif tool == "plan":
             reply = self.plans.add(args, self.model.name, self.searched)
