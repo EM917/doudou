@@ -186,7 +186,8 @@ class Daemon:
     def where(self):
         model, other = self.agent.model, self.agent.looks_up
         searches = "" if model.local or other is model else f"\nWeb searches go to: {other.name} at {other.host}"
-        return f"Model: {model.name}\nRequests go to: {model.host}{searches}"
+        bridge = f"\nHost bridge: {self.agent.bridge.url}" if self.agent.bridge else ""
+        return f"Model: {model.name}\nRequests go to: {model.host}{searches}{bridge}"
 
     def command(self, text, sent, number):
         # A tap on /undo_12 sends just that.
@@ -307,8 +308,9 @@ class Daemon:
                 self.gate.settle("denied: a tool was turned off")
         known = [tool["name"] for tool in self.agent.known]
         lines = [f"{tool}: {self.choices.level(tool)} (of {', '.join(levels)})"
-                 + ("" if tool in known else ", but only in Docker" if tool == "run_command" else
-                    ", but not with a local model") for tool, levels in LEVELS.items()]
+                 + ("" if tool in known else ", but only in Docker" if tool == "run_command"
+                    else ", but only with bridge_url" if tool in ("read_feed", "send_post")
+                    else ", but not with a local model") for tool, levels in LEVELS.items()]
         if not self.may_run_plans():
             lines.append("While plan is off, nothing that is planned runs either. /plans shows what there is.")
         self.phone.tell("\n".join([*lines, "\n/tools read_file ask makes that tool stricter. To loosen one:", LOOSEN]))

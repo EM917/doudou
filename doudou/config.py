@@ -12,6 +12,8 @@ LEVELS = {  # what each tool may be set to, from loose to strict
     "write_file": ("ask", "off"),
     "run_command": ("ask", "off"),
     "web_search": ("log", "ask", "off"),
+    "read_feed": ("log", "ask", "off"),
+    "send_post": ("ask", "off"),
     "plan": ("log", "ask", "off"),
 }
 # For a tool that config.toml does not name. An old file must not let a new tool run without asking.
@@ -25,6 +27,7 @@ FOLDER = "/doudou/"  # where compose.yaml puts Doudou's folder in the container
 # In a container, 127.0.0.1 is the container itself, and host.docker.internal is Docker's name for the computer that it
 # runs on. Elsewhere that name can be any other computer.
 OLLAMA_URL = f"http://{'host.docker.internal' if IN_DOCKER else '127.0.0.1'}:11434"
+BRIDGE_URL = f"http://{'host.docker.internal' if IN_DOCKER else '127.0.0.1'}:11436"
 THIS_COMPUTER = re.compile(r"http://(" + (r"host\.docker\.internal" if IN_DOCKER else r"localhost|127\.0\.0\.1|\[::1\]")
                            + r")(:\d+)?/?")
 
@@ -45,6 +48,7 @@ class Config:
     local_only: bool = False
     show_model: bool = True
     ollama_url: str = OLLAMA_URL
+    bridge_url: str = ""
     timezone: str = "UTC"
     tools: dict = field(default_factory=DEFAULTS.copy)
 
@@ -72,6 +76,8 @@ CHECKS = {  # for each setting, when a value is valid, and what to write in plac
     "show_model": (lambda value: type(value) is bool, "true or false"),
     "ollama_url": (lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
                    f'the address of Ollama on this computer, like "{OLLAMA_URL}"'),
+    "bridge_url": (lambda value: type(value) is str and bool(THIS_COMPUTER.fullmatch(value)),
+                   f'the address of the host bridge on this computer, like "{BRIDGE_URL}"'),
     "timezone": (lambda value: type(value) is str and value in zoneinfo.available_timezones(),
                  'a name like "America/Los_Angeles". config.example.toml says where the list is'),
     "tools": (lambda value: type(value) is dict,  # for what is in it, see problem_in

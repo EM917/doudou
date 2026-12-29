@@ -283,9 +283,11 @@ def test_a_read_card_names_the_real_file_and_a_link_swapped_in_later_is_not_foll
 @pytest.mark.parametrize("name, args", [("read_file", {"path": "a"}), ("write_file", {"path": "a", "content": "x"}),
                                         ("run_command", {"command": "touch a"}), ("web_search", {"question": "a?"}),
                                         ("plan", {"at": "2999-01-01 08:00", "repeat": "once", "kind": "message",
-                                                  "text": "a"})])
+                                                  "text": "a"}),
+                                        ("read_feed", {"source": "reddit", "query": ""}),
+                                        ("send_post", {"target": "xhs", "title": "t", "content": "c"})])
 def test_a_tool_that_is_off_is_not_offered_and_does_not_run(make_rig, name, args):
-    rig = make_rig(settings=f'[tools]\n{name} = "off"')
+    rig = make_rig(settings=f'bridge_url = "http://127.0.0.1:11436"\n[tools]\n{name} = "off"')
     rig.start_daemon()
     rig.model.will(tool(name, **args))
     rig.telegram.message("go")
@@ -385,13 +387,13 @@ def test_the_phone_can_only_make_a_tool_stricter(make_rig, name):
             assert tools.level(name) == level
 
 
-@pytest.mark.parametrize("words", ["write_file log", "run_command log", "run_command auto", "run_command", "x ask",
-                                   "run_command ask now", "run_command allow", "READ_FILE off", "web_search on",
-                                   "write_file first", "run_command first", "keep off", "undo off"])
+@pytest.mark.parametrize("words", ["write_file log", "run_command log", "send_post log", "run_command auto",
+                                   "run_command", "x ask", "run_command ask now", "run_command allow", "READ_FILE off",
+                                   "web_search on", "write_file first", "run_command first", "keep off", "undo off"])
 def test_there_is_no_other_setting(rig, words):
     rig.telegram.message(f"/tools {words}")
     rig.said("Write it like this: /tools read_file ask")
-    assert [rig.daemon.choices.level(name) for name in LEVELS] == ["log", "ask", "ask", "ask", "ask"]
+    assert [rig.daemon.choices.level(name) for name in LEVELS] == ["log", "ask", "ask", "ask", "ask", "ask", "ask"]
 
 
 def test_neither_a_restart_nor_delete_loosens_a_tool_but_the_computer_can(rig):

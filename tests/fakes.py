@@ -87,12 +87,19 @@ class FakeTelegram(Server):
         kind = handler.headers["Content-Type"]
         if kind.startswith("multipart/"):
             message = email.message_from_bytes(b"Content-Type: " + kind.encode() + b"\r\n\r\n" + body)
-            parts = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True).decode()
-                     for part in message.get_payload()}
-            document = parts.pop("document")
-            params = {key: json.loads(value) if key == "reply_markup" else value for key, value in parts.items()}
+            parts, photos = {}, []
+            for part in message.get_payload():
+                name = part.get_param("name", header="content-disposition")
+                raw = part.get_payload(decode=True)
+                if part.get_content_type().startswith("image/"):
+                    photos.append(raw)
+                else:
+                    parts[name] = raw.decode()
+            document = parts.pop("document", None)
+            params = {key: json.loads(value) if key in ("reply_markup", "media") else value
+                      for key, value in parts.items()}
         else:
-            params, document = json.loads(body), None
+            params, document, photos = json.loads(body), None, []
         with self.changed:
             if method == "getUpdates":
                 if self.closed:
@@ -112,9 +119,10 @@ class FakeTelegram(Server):
                 params["links"] = links(params[key])
                 params[key] = re.sub("</?code>", "", params[key])
             number = next(self.numbers)
-            self.sent.append({"method": method, "document": document, "number": number, **params})
+            self.sent.append({"method": method, "document": document, "photos": photos, "number": number, **params})
             self.changed.notify_all()
-            handler.reply(200, json.dumps({"ok": True, "result": {"message_id": number}}).encode())
+            result = [{"message_id": number}] if method == "sendMediaGroup" else {"message_id": number}
+            handler.reply(200, json.dumps({"ok": True, "result": result}).encode())
 
     def push(self, **update):
         with self.changed:

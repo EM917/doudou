@@ -9,9 +9,10 @@ from threading import Event, Timer
 
 import anthropic
 
+from doudou.bridge import Bridge
 from doudou.changes import DIFF_LINES, MEMORY, describe, quote, swapped, text_of, text_side
 from doudou.models import Model, RunsElsewhere
-from doudou.phone import BLANK, FILE_BYTES, TooLarge, marked, size_on_card, visible
+from doudou.phone import BLANK, FILE_BYTES, TelegramError, TooLarge, marked, size_on_card, visible
 from doudou.search import holds_address, search
 from doudou.tools import NO_RUNNER, call_runner, problem_with, tools_for
 
@@ -26,11 +27,11 @@ OUTPUT_BYTES = 100_000  # as in shell.py, which passes on no more of what a comm
 SYSTEM = f"""You are Doudou, an assistant that works in one folder, the workspace, on the owner's machine. \
 The owner talks to you from a phone through Telegram.
 
-write_file and run_command wait until the owner has seen exactly what they do and tapped Approve, and so \
+write_file, run_command and send_post wait until the owner has seen exactly what they do and tapped Approve, and so \
 do web_search when the question holds a web address and plan when it sets a request. The owner may have set read_file, \
-every web_search and every plan to wait too, and can turn any tool off. Make each call easy to judge on a small \
-screen: one purpose per call. If a call is denied, do not try it again in another form. Say what you wanted to do and \
-ask. If the owner denied it with a message, that message comes after the results. Do what it says.
+read_feed, every web_search and every plan to wait too, and can turn any tool off. Make each call easy to judge on a \
+small screen: one purpose per call. If a call is denied, do not try it again in another form. Say what you wanted to \
+do and ask. If the owner denied it with a message, that message comes after the results. Do what it says.
 
 Unless the owner made every web_search wait, {MAX_UNASKED} of them go without a card for one message from the owner, \
 and each one after that waits. In a planned request those after that do not run, because the owner may be away. Leave \
@@ -71,7 +72,8 @@ RIGHTS = "Left out, because changed permissions of folders are not kept"
 ENOUGH = (f"Nothing ran. A planned request gets {MAX_UNASKED} searches without a tap and no card for more, because the "
           "owner may be away. Finish with what you have, and say what you could not look up.")
 
-NOT_ASKED = {"read_file": "read, not asked", "web_search": "searched, not asked", "plan": "set, not asked"}
+NOT_ASKED = {"read_file": "read, not asked", "web_search": "searched, not asked", "plan": "set, not asked",
+             "read_feed": "read feed, not asked"}
 
 
 def words(response):
@@ -84,6 +86,7 @@ class Agent:
         self.socket, self.phone, self.store, self.gate = config.socket, phone, store, gate
         self.show_model = config.show_model
         self.choices, self.plans = choices, plans
+        self.bridge = Bridge(config.bridge_url) if config.bridge_url else None
         self.models = {name: Model(name, config, store, phone.tell) for name in config.models}
         self.searcher = config.search_model and (self.models.get(config.search_model)
                                                  or Model(config.search_model, config, store, phone.tell))
@@ -93,7 +96,7 @@ class Agent:
         """Begin a new conversation with the chosen model. A model never gets what was said to another one."""
         self.model = self.models[self.choices.model]
         self.looks_up = self.searcher or self.model  # who gets the questions of web_search
-        self.known = tools_for(self.model)
+        self.known = tools_for(self.model, bool(self.bridge))
         self.private = False  # whether a local model got something from private/; later cards say so
         self.searched = False  # whether text from the web is in this conversation; later cards say so
         self.carries = ()  # for each file and each output of a command in them: the call, and the path of the file
@@ -291,6 +294,8 @@ class Agent:
         """Whether this call waits for the owner even if the level of its tool is "log" or "first"."""
         if name == "read_file" and self.choices.level(name) == "first":  # the record is the list of files that may go
             return not (self.model.local or self.may_go(request["args"]["target"]))
+        if name == "read_feed":
+            return self.private or self.unasked == MAX_UNASKED
         return (name == "web_search" and (holds_address(args["question"]) or self.unasked == MAX_UNASKED)
                 or name == "plan" and args["kind"] == "request")
 
@@ -308,7 +313,7 @@ class Agent:
         elif self.choices.level(name) == "off":
             self.store.decide(call, "denied: the tool is off")
             text = "The owner turned this tool off. Nothing ran."
-        elif name == "web_search" and self.alone and self.unasked == MAX_UNASKED:
+        elif name in ("web_search", "read_feed") and self.alone and self.unasked == MAX_UNASKED:
             self.store.decide(call, "denied: the plan had its searches")
             self.refused += 1
             text = ENOUGH
@@ -320,7 +325,7 @@ class Agent:
                     who = "commands" if name == "run_command" else self.model.name
                     self.phone.tell(f"#{call} refused: private/ is closed to {who}. Nothing was read or changed.")
             elif self.choices.level(name) in ("log", "first") and not self.asks(name, args, request):
-                self.unasked += name == "web_search"
+                self.unasked += name in ("web_search", "read_feed")
                 self.store.decide(call, NOT_ASKED[name])
                 ok, text = self.execute(call, encode(**request), cancel, approved=False)
                 if name == "plan":  # there was no card, so show it now
@@ -336,6 +341,16 @@ class Agent:
         none. A command never gets private/, and only a local model gets it from the other tools."""
         if name in ("web_search", "plan"):
             return {"tool": name, "args": args}, ""
+        if name == "read_feed":
+            return ({"tool": name, "args": args}, "") if self.bridge else (None, "No host bridge is configured.")
+        if name == "send_post":
+            if not self.bridge:
+                return None, "No host bridge is configured."
+            shown = self.bridge.preview(args["target"], args["title"], args["content"], cancel)
+            if not shown["ok"]:
+                return None, shown["text"]
+            return {"tool": name, "args": {**args, "summary": shown["summary"],
+                                           "image_sha256": shown["image_sha256"]}}, ""
         look = {"read_file": "where", "run_command": "fits"}.get(name, "look")
         now, where = self.find(look, args["folder" if look == "fits" else "path"],
                                self.model.local and look != "fits", cancel)
@@ -416,7 +431,7 @@ class Agent:
             self.store.keep(call, payload)  # if this fails, nothing is changed
         ok, text = self.execute(call, payload, cancel, approved=True)
         if name != "run_command" or not ok:  # else see offer
-            done = {"read_file": "Read.", "web_search": "Answered."}  # not a line of what came back
+            done = {"read_file": "Read.", "web_search": "Answered.", "read_feed": "Read."}  # not a line of what came back
             summary = done[name] if ok and name in done else visible(text).split("\n")[0]
             # With a "_", because Telegram makes a link of it. Of "/undo 12" the link would be "/undo" alone.
             sure = "" if ok else ", if it is in place"
@@ -471,6 +486,22 @@ class Agent:
             about, block = self.plans.about(args), args["text"]
             if self.model.local and args["kind"] == "request":
                 about += "A cloud model does not get it.\n"
+        elif tool == "read_feed":
+            about = (f"Reads from: {quote(args['source'])} via the host bridge at {self.bridge.url}\n"
+                     "The query can reach that outside service.\n")
+            block = args["query"] or "(latest items)"
+        elif tool == "send_post":
+            images = self.bridge.staged_images(args["image_sha256"]) if self.bridge else ()
+            if len(images) != len(args["image_sha256"]):
+                raise TelegramError(0, "preview images are missing")
+            if images:
+                count = f"{len(images)} preview image{'s' * (len(images) > 1)}"
+                self.phone.send_photos(images, f"#{call} {count} for {args['target']}")
+            head = f"Title: {quote(args['title'])}\n" if args["title"] else ""
+            pics = f"Images: {len(images)} shown above\n" if images else ""
+            about = (f"Target: {quote(args['target'])} ({args['summary']})\n{head}{pics}"
+                     "This sends the post outside Doudou. /undo cannot take it back.\n")
+            block = args["content"]
         elif tool == "read":
             about = f"Path: {quote(args['path'])}\nReads: {quote(args['target'])}\n"
             block = "(the file, as it is when you approve)"
@@ -520,6 +551,11 @@ class Agent:
             self.searched |= reply["web"]
         elif tool == "plan":
             reply = self.plans.add(args, self.model.name, self.searched)
+        elif tool == "read_feed":
+            reply = self.bridge.read(args["source"], args["query"], cancel)
+            self.searched |= reply["web"]
+        elif tool == "send_post":
+            reply = self.bridge.publish(args, cancel)
         else:
             slow = Timer(SLOW_SECONDS, self.phone.tell, [f"#{call} is not done yet. /stop ends it."])
             if tool == "try":

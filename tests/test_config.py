@@ -30,7 +30,8 @@ def test_a_good_setup_loads_and_does_not_print_secrets(setup):
 def test_a_tool_that_the_file_does_not_name_asks_unless_it_reads(setup):
     """A file from before a tool was there must not let that tool run without asking."""
     assert config.load(setup()).tools == {
-        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask", "plan": "ask"}
+        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask", "plan": "ask",
+        "read_feed": "ask", "send_post": "ask"}
     assert config.load(setup(GOOD + '[tools]\nweb_search = "log"\n')).tools["web_search"] == "log"
 
 
@@ -61,7 +62,7 @@ def test_a_key_in_the_shell_does_not_replace_the_one_in_the_file(setup, monkeypa
     ({"settings": GOOD.replace("7", "true")}, "allowed_user_id"),
     ({"settings": GOOD + 'time_zone = "UTC"\n'},
      "unknown setting time_zone. There are: allowed_user_id, models, search_model, approval_timeout_seconds, local_only, "
-     "show_model, ollama_url, timezone, tools."),
+     "show_model, ollama_url, bridge_url, timezone, tools."),
     ({"settings": GOOD.replace("= 5", "= 10000000000")}, "approval_timeout_seconds"),  # more than a timer can hold
     ({"settings": GOOD.replace("claude-m", "qwen3.5:9b")},
      'models = ["qwen3.5:9b"] is not valid. Write a list like ["claude-opus-5-6"] or ["claude-opus-5-6", '
@@ -159,4 +160,5 @@ def test_the_example_config_is_valid_and_names_nobody_as_the_owner(setup):
     loaded = config.load(setup(settings=(REPO / "config.example.toml").read_text()))
     assert loaded.allowed_user_id == config.NOBODY
     assert loaded.tools == {
-        "read_file": "first", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log"}
+        "read_file": "first", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log",
+        "read_feed": "log", "send_post": "ask"}

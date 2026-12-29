@@ -69,7 +69,7 @@ async def tunnel(reader, writer, address, ready=b"", failed=b""):
             await asyncio.gather(*pumps, return_exceptions=True)
 
 
-async def main(listen, *allowed, plain):
+async def main(listen, *arguments, plain=()):
     async def proxy(reader, writer):
         with contextlib.closing(writer):
             if address := await asked_for(reader, allowed):
@@ -77,16 +77,23 @@ async def main(listen, *allowed, plain):
             else:
                 writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
 
-    async def pass_on(reader, writer):
-        with contextlib.closing(writer):
-            await tunnel(reader, writer, target)
+    def forwarder(target):
+        async def pass_on(reader, writer):
+            with contextlib.closing(writer):
+                await tunnel(reader, writer, target)
+        return pass_on
 
+    all_args = (*arguments, *((plain,) if isinstance(plain, str) else plain))
+    allowed = tuple(item for item in all_args if "=" not in item)
+    plains = [item.split("=", 1) for item in all_args if "=" in item]
     here, port = listen.split(":")
-    plain_port, target = plain.split("=")
-    async with await asyncio.start_server(proxy, here, port), await asyncio.start_server(pass_on, here, plain_port):
+    async with contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(await asyncio.start_server(proxy, here, port))
+        for plain_port, target in plains:
+            await stack.enter_async_context(await asyncio.start_server(forwarder(target), here, plain_port))
         print("gateway: ready", file=sys.stderr, flush=True)
         await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
-    asyncio.run(main(*sys.argv[1:-1], plain=sys.argv[-1]))
+    asyncio.run(main(*sys.argv[1:]))

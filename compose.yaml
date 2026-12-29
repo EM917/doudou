@@ -56,7 +56,8 @@ services:
 
   gateway:  # the daemon's one way out, and only to the addresses in this list; has no secrets and no files
     build: {context: ., target: gateway}
-    command: ["0.0.0.0:3128", "api.telegram.org:443", "api.anthropic.com:443", "11434=host.docker.internal:11434"]
+    command: ["0.0.0.0:3128", "api.telegram.org:443", "api.anthropic.com:443", "11436=host.docker.internal:11436",
+              "11434=host.docker.internal:11434"]
     user: "${DOUDOU_UID}:${DOUDOU_UID}"
     networks:
       inside: {aliases: [host.docker.internal]}  # the daemon asks for Ollama under this name, and gets the gateway

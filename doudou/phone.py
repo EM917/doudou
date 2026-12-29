@@ -94,18 +94,23 @@ class Phone:
         self.url, self.chat = f"{api}/bot{token}/", chat
         self.line = ThreadPoolExecutor(1)  # everything goes out in order, and nobody but `send` waits for it
 
-    def call(self, method, params, file=None, name="message.txt", timeout=30):
+    def call(self, method, params, file=None, name="message.txt", timeout=30, files=()):
         kind = "application/json"
         body = json.dumps(params).encode()
         if file is not None:
+            files = (("document", name, "text/plain; charset=utf-8", file.encode()),)
+        if files:
             line = f"--{secrets.token_hex(16)}"
             kind = f"multipart/form-data; boundary={line[2:]}"
-            fields = "".join(f'{line}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'
-                             f"{value if isinstance(value, str) else json.dumps(value)}\r\n"
-                             for key, value in params.items())
-            head = (f'{fields}{line}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
-                    "Content-Type: text/plain; charset=utf-8\r\n\r\n")
-            body = head.encode() + file.encode() + f"\r\n{line}--\r\n".encode()
+            chunks = [f'{line}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'
+                      f"{value if isinstance(value, str) else json.dumps(value)}\r\n".encode()
+                      for key, value in params.items()]
+            for field_name, filename, media_type, raw in files:
+                head = (f'{line}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+                        f"Content-Type: {media_type}\r\n\r\n").encode()
+                chunks.append(head + raw + b"\r\n")
+            chunks.append(f"{line}--\r\n".encode())
+            body = b"".join(chunks)
         request = urllib.request.Request(self.url + method, body, {"Content-Type": kind})
         for last in (False, True):
             try:
@@ -135,6 +140,26 @@ class Phone:
         if (number := self.tell(*args, **options).result()) is None:
             raise TelegramError(0, "a card could not be sent")
         return number
+
+    def send_photos(self, images, caption=""):
+        """Send preview images ahead of a card, or raise if Telegram does not take them."""
+        def upload():
+            note = {"caption": escaped(caption), "parse_mode": "HTML"} if caption else {}
+            if len(images) == 1:
+                kind = "image/jpeg" if images[0].startswith(b"\xff\xd8\xff") else "image/png"
+                ext = "jpg" if kind == "image/jpeg" else "png"
+                return self.call("sendPhoto", {"chat_id": self.chat, **note},
+                                 files=(("photo", f"preview-1.{ext}", kind, images[0]),), timeout=60)
+            media, files = [], []
+            for index, raw in enumerate(images):
+                kind = "image/jpeg" if raw.startswith(b"\xff\xd8\xff") else "image/png"
+                ext = "jpg" if kind == "image/jpeg" else "png"
+                media.append({"type": "photo", "media": f"attach://p{index}", **(note if index == 0 else {})})
+                files.append((f"p{index}", f"preview-{index + 1}.{ext}", kind, raw))
+            return self.call("sendMediaGroup", {"chat_id": self.chat, "media": media}, files=tuple(files), timeout=60)
+
+        if self.line.submit(self._try, upload).result() is None:
+            raise TelegramError(0, "the preview images could not be sent")
 
     def _send(self, text, block="", buttons=None, short=(), quote="", answer=False):
         """Send `text`, then `block` in fixed width. If it does not fit in one message, send it all as a file. Buttons
