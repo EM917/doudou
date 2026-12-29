@@ -210,3 +210,27 @@ def test_telegram_and_the_claude_client_go_through_it(start, monkeypatch):
         model.ask(threading.Event(), messages=[{"role": "user", "content": "hi"}])
     assert not caught.value.left  # only the gateway was asked, so the phone says that the API could not be reached
     assert gateway.output() == "gateway: refused 'telegram.invalid:443'\ngateway: refused 'api.anthropic.com:443'\n"
+
+
+def test_a_broken_tunnel_leaves_no_pump_behind(monkeypatch):
+    import asyncio
+    from doudou import gateway
+
+    monkeypatch.setattr(gateway, "LAST_SECONDS", 0.05)
+
+    async def check():
+        held = []
+        far = await asyncio.start_server(lambda r, w: held.append((r, w)), "127.0.0.1", 0)
+        far_port = far.sockets[0].getsockname()[1]
+        async with far:
+            broken = types.SimpleNamespace(read=self_reset)
+            silent_writer = types.SimpleNamespace(write=lambda *_: None, drain=asyncio.sleep, write_eof=lambda: None)
+            await gateway.tunnel(broken, silent_writer, f"127.0.0.1:{far_port}")
+            assert [task for task in asyncio.all_tasks() if task is not asyncio.current_task()] == []
+            for _, writer in held:
+                writer.close()
+
+    async def self_reset(_):
+        raise ConnectionResetError
+
+    asyncio.run(check())

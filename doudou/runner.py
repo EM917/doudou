@@ -465,7 +465,9 @@ def move(root, path, here, name, back):
         at, old, to, new = (here, name, there, its_name) if back else (there, its_name, here, name)
         with contextlib.suppress(FileNotFoundError):
             os.lstat(new, dir_fd=to)
-            raise Refused(CHANGED + quote(path))
+            # In Linux on a Mac's disk, lstat can still see an old spelling for a second after that file moved away.
+            if new in (entries := os.listdir(to)) or any(plain(entry) == plain(new) for entry in entries):
+                raise Refused(CHANGED + quote(path))
         os.rename(old, new, src_dir_fd=at, dst_dir_fd=to)
         sync(there)
 

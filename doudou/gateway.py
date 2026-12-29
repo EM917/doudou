@@ -59,9 +59,14 @@ async def tunnel(reader, writer, address, ready=b"", failed=b""):
         connection.setsockopt(socket.IPPROTO_TCP, KEEP_ALIVE, KEEP_ALIVE_SECONDS)
         writer.write(ready)
         pumps = [asyncio.create_task(pump(*ends)) for ends in ((reader, to_server), (from_server, writer))]
-        ended, _ = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
-        if all(task.result() for task in ended):
-            await asyncio.wait(pumps, timeout=LAST_SECONDS)
+        try:
+            ended, _ = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+            if all(task.result() for task in ended):
+                await asyncio.wait(pumps, timeout=LAST_SECONDS)
+        finally:
+            for task in pumps:
+                task.cancel()
+            await asyncio.gather(*pumps, return_exceptions=True)
 
 
 async def main(listen, *allowed, plain):
