@@ -45,7 +45,8 @@ TOOLS = [
           "reddit or x. Use source=\"list\" and query=\"\" to see what sources and presets the bridge offers. Leave "
           "private details out of query.",
           source="Which source to read, like reddit, x or list.",
-          query="What to look for there, like a subreddit, search words, a post URL, or empty for the default digest."),
+          query="What to look for there, like a subreddit, search words, one or more space-separated post URLs, or "
+          "empty for the default digest."),
     _tool("send_post", "Prepare and send a post through the host bridge on this computer, such as xiaohongshu. When "
           "the bridge renders card images, the owner sees those preview images on the phone ahead of the Approve card, "
           "and nothing is posted until the owner taps Approve. /undo cannot take back a post that was sent.",

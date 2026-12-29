@@ -19,6 +19,7 @@ from doudou.tools import NO_RUNNER, call_runner, problem_with, tools_for
 MAX_MODEL_CALLS = 50  # per task; reads and searches may not ask, so something has to end a loop
 MAX_UNASKED = 10  # searches per message from the owner; they cost money, so each one after that asks, or is refused in
 # a planned request, because a card would hold that up while the owner is asleep
+MAX_UNASKED_FEEDS = 25  # local bridge feed reads per message; separate from paid web_search
 KEEP_SECONDS = 3600  # for the card with what a command changed. That work is lost without an answer
 LOOK_SECONDS = 2  # a tap on a card counts only after this
 SLOW_SECONDS = 10  # then the phone hears that a command still runs
@@ -35,7 +36,7 @@ do and ask. If the owner denied it with a message, that message comes after the 
 
 Unless the owner made every web_search wait, {MAX_UNASKED} of them go without a card for one message from the owner, \
 and each one after that waits. In a planned request those after that do not run, because the owner may be away. Leave \
-out there what looks like a web address, also a name like node.js, because such a question waits for a tap. So look up \
+out there what looks like a web address, also a name like node.js or z.ai, because such a question waits for a tap. So look up \
 what matters most first, and put what belongs together into one question.
 
 Before you change a file that exists, read it, and keep all that the owner did not ask to change. For many files or a \
@@ -110,7 +111,7 @@ class Agent:
         if not self.messages:  # fixed for the whole conversation, for the same reason; handle checks each call
             self.tools = [tool for tool in self.known if self.choices.level(tool["name"]) != "off"]
         self.messages.append({"role": "user", "content": f"[{self.plans.stamp()}]\n{self.news}{text}"})
-        self.news, self.words, self.unasked, self.told = "", "", 0, False
+        self.news, self.words, self.unasked, self.unasked_feeds, self.told = "", "", 0, 0, False
         self.look_again(cancel)  # now, and not only when a tool needs the files
         for _ in range(MAX_MODEL_CALLS):
             response = self.ask_model(cancel)
@@ -126,7 +127,7 @@ class Agent:
             results = [self.run_tool(block, cancel) for block in calls]
             if self.words:  # behind the results and never in one, because what a result holds is data
                 results.append({"type": "text", "text": f"[{self.plans.stamp()}]\n{self.words}"})
-                self.words, self.unasked, self.alone = "", 0, False
+                self.words, self.unasked, self.unasked_feeds, self.alone = "", 0, 0, False
             self.messages += [{"role": "assistant", "content": response.content},
                               {"role": "user", "content": results}]
             self.carries += tuple(self.got)
@@ -295,7 +296,7 @@ class Agent:
         if name == "read_file" and self.choices.level(name) == "first":  # the record is the list of files that may go
             return not (self.model.local or self.may_go(request["args"]["target"]))
         if name == "read_feed":
-            return self.private or self.unasked == MAX_UNASKED
+            return self.private or self.unasked_feeds == MAX_UNASKED_FEEDS
         return (name == "web_search" and (holds_address(args["question"]) or self.unasked == MAX_UNASKED)
                 or name == "plan" and args["kind"] == "request")
 
@@ -313,7 +314,8 @@ class Agent:
         elif self.choices.level(name) == "off":
             self.store.decide(call, "denied: the tool is off")
             text = "The owner turned this tool off. Nothing ran."
-        elif name in ("web_search", "read_feed") and self.alone and self.unasked == MAX_UNASKED:
+        elif (name == "web_search" and self.unasked == MAX_UNASKED
+              or name == "read_feed" and self.unasked_feeds == MAX_UNASKED_FEEDS) and self.alone:
             self.store.decide(call, "denied: the plan had its searches")
             self.refused += 1
             text = ENOUGH
@@ -325,7 +327,8 @@ class Agent:
                     who = "commands" if name == "run_command" else self.model.name
                     self.phone.tell(f"#{call} refused: private/ is closed to {who}. Nothing was read or changed.")
             elif self.choices.level(name) in ("log", "first") and not self.asks(name, args, request):
-                self.unasked += name in ("web_search", "read_feed")
+                self.unasked += name == "web_search"
+                self.unasked_feeds += name == "read_feed"
                 self.store.decide(call, NOT_ASKED[name])
                 ok, text = self.execute(call, encode(**request), cancel, approved=False)
                 if name == "plan":  # there was no card, so show it now

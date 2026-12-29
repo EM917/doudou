@@ -191,3 +191,20 @@ def test_if_preview_photo_upload_fails_no_card_opens_and_nothing_posts(bridge_ri
     rig.idle()
     assert rig.rows()[-1]["decision"] == "denied: the card could not be sent"
     assert not [path for path, _ in bridge.calls if path == "/publish"]
+
+
+def test_read_feed_does_not_spend_web_search_unasked_budget(make_rig, bridge):
+    rig = make_rig(settings=f'bridge_url = "{bridge.url}"\n[tools]\nread_feed = "log"\nweb_search = "log"')
+    rig.start_daemon()
+    # 12 local feed reads followed by a plain web_search must all run without popping an approval card.
+    calls = [*(tool("read_feed", source="x", query=f"topic {i}") for i in range(12)),
+             tool("web_search", question="what did Anthropic confirm about desktop scanner")]
+    rig.model.will(*calls)
+    rig.model.will(text("They turned it off."))
+    rig.telegram.message("weekly digest")
+    rig.said("claude-test:\nok")
+    rig.idle()
+    assert len(bridge.calls) == 12
+    assert not [item for item in rig.telegram.sent if item.get("reply_markup")]
+    decisions = [row["decision"] for row in rig.rows()]
+    assert decisions == [*["read feed, not asked"] * 12, "searched, not asked"]
