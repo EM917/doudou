@@ -8,7 +8,7 @@ The agent writes a question. Doudou sends it to the Claude model you are talking
 
 A conversation with a local model has no web search, because the question would go to Anthropic.
 
-The line above an answer, which names files and commands, doesn't name search questions. `/sent` has them.
+The line "Sent to" above an answer names files and commands, not search questions. `/sent` has them. [Another line](../README.md#transparency) can name numbers in the answer that are in nothing the model read. It's a rough check.
 
 ## When it asks
 

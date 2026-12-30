@@ -40,9 +40,9 @@ This one is built around four points. Each has something to try, once Doudou run
 - **[Transparency](#transparency):** a line above an answer says which files went out for it, and to which company.
 - **[User Control](#user-control):** a command works on a copy. You look at what it changed, then keep it or throw it away.
 
-You write to it in Telegram. It reads and changes text files in one folder, runs commands, searches the web and sends you reminders. You pick the model, Claude through its API or a local one through Ollama. If you want all of Claude Code on your phone, take Anthropic's [Telegram plugin](https://code.claude.com/docs/en/channels).
+You write to it in Telegram, or send it a photo or a PDF. It reads and changes text files in one folder, runs commands, searches the web and sends you reminders. You pick the model, Claude through its API or a local one through Ollama. If you want all of Claude Code on your phone, take Anthropic's [Telegram plugin](https://code.claude.com/docs/en/channels).
 
-**Status (25 December 2026):** Doudou is in development. I run it in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). I've used it that way for a web search, a file change that I denied, one that I approved, `/undo`, a reminder, and a request planned for 8:00, which started by itself. Of the newest parts, I've used the line above an answer, `/sent today.md`, and a command whose result I discarded. The others have so far run only against stand-in servers: Keep, the card before a file goes out, and the program's refusal to open `private/`. When I asked Claude for a file in there, it didn't try. Not tried yet: a local model with the real Telegram (`qwen3.5:4b` has run with a stand-in for it), and a rented server.
+**Status (25 December 2026):** Doudou is in development. I run it in Docker on my Mac, with a real Telegram bot and Claude (`claude-opus-5-6`). I've used it that way for a web search, a file change that I denied, one that I approved, `/undo`, a reminder, and a request planned for 8:00, which started by itself. Of the parts that were new then, I've used the line above an answer, `/sent today.md`, and a command whose result I discarded. The others have so far run only against stand-in servers: Keep, the card before a file goes out, and the program's refusal to open `private/`. When I asked Claude for a file in there, it didn't try. Not tried yet: a local model with the real Telegram (`qwen3.5:4b` has run with a stand-in for it), and a rented server. Two things came later: [feeds](#feeds-and-posts), which I've read for real, and files from the phone, which have only run against a stand-in for Telegram.
 
 ## Privacy
 
@@ -62,7 +62,8 @@ You can also do without a cloud model: with `local_only = true`, Doudou won't st
 
 - Telegram keeps your messages on its servers, and [bot chats aren't end-to-end encrypted](https://telegram.org/privacy). With a cloud model, its company gets what the agent reads and what commands print.
 - Doudou doesn't know what you paste into the chat, what a hard link outside of `private/` shows, or what a local model wrote somewhere else after your yes.
-- The card covers `read_file`. A command that you approve can print any file in its copy.
+- The card covers `read_file`. A command that you approve can print any file in its copy. And what you send from the phone goes to the model at once.
+- If you turn on [feeds](#feeds-and-posts), the words the agent looks up there go to services such as Reddit, also with a local model.
 - Your yes for a file holds until a command, `/undo` or a local model changes that file, or you send `/delete`. If you edit it yourself, no new card comes.
 - A link in `private/` closes only that way to a file. If the file itself is somewhere else in the workspace, it's open there.
 - If iCloud, Dropbox or a backup service copies Doudou's folder, that company has your files, `private/` and the records too.
@@ -75,13 +76,13 @@ Doudou doesn't remember past conversations. What it should know about you goes i
 
 **Try it.** Send "Remember that I write dates with the day first", and look at the card. Then send `/export` and open `data/exports/` on the computer.
 
-**Limits.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace, your earlier exports, your settings and your plans. The records aren't encrypted. They hold the old and new contents of what you change, so they grow until `/delete`.
+**Limits.** Copies held by Telegram and by a cloud model's provider are out of reach. `/delete` keeps your workspace, your earlier exports, your settings and your plans. It doesn't reach what the program behind [feeds](#feeds-and-posts) has stored. The records aren't encrypted. They hold the old and new contents of what you change, so they grow until `/delete`.
 
 ## Transparency
 
 Every tool call is logged before it runs. Every request that carries your conversation or a web search is recorded before it leaves, with the model and the address it goes to. A reply is recorded when all of it has arrived, so one that was cut off isn't.
 
-Doudou writes the line above an answer from that record. It stands in one of Telegram's quote blocks, with a coloured bar at its edge, and a model's words can't make one:
+From that record Doudou writes a line above an answer. It stands in one of Telegram's quote blocks, with a coloured bar at its edge, and a model's words can't make one:
 
 ```
 Sent to api.anthropic.com: "today.md". /sent_4
@@ -89,13 +90,20 @@ claude-opus-5-6:
 Two things are open: the bank and milk.
 ```
 
-**Try it.** Ask "What is open in today.md?", and tap the `/sent_...` link above the answer to see the whole request. Then send `/sent today.md`: it says which company got that file, and when.
+**Try it.** Ask "What is open in today.md?", and tap the `/sent_...` link above the answer to see the whole request. Then send `/sent today.md`: it says which company got that file, and when. That works for a file you sent from the phone too.
+
+Two more lines can stand in that block. One names what was looked up in [feeds](#feeds-and-posts). The other comes after a web search or a feed, and with your next message. It names numbers and English quotes in the answer that aren't in anything the model read:
+
+```
+Not found in what it read: 88.7%, 4,321
+```
 
 **Limits.**
 
 - You can't see what a company does with a request after it arrives.
-- The line names files and commands. Your messages, search questions and the model's own words aren't in it, so no line doesn't mean that nothing was sent. For a command it says "output of #3", not which files that output came from.
+- "Sent to" names files and commands. Your messages, search questions and the model's own words aren't in it, so no line doesn't mean that nothing was sent. For a command it says "output of #3", not which files that output came from.
 - Each request holds the whole conversation again. The line names a file when it's new.
+- "Not found" is a rough check. It can name a number that the model worked out correctly, and no line doesn't mean that the numbers are right: it skips years, whole numbers under 100 and what stands under "Doudou's note:" or "豆豆说：", it lets rounded numbers pass, it can't see that a number belongs to something else, and it names four at most. Quotes count only in straight quotation marks. It's off in a conversation with a photo or a PDF.
 - `/sent today.md` goes by name. It doesn't know what a file was called before, or a copy of it.
 - The record isn't signed. Whoever controls the machine can change it.
 - `show_model = false` in `config.toml` takes the model's name off its answers. A model could then write a line that looks like one of Doudou's own, such as "#12 approved". `/log` has what really ran.
@@ -123,13 +131,14 @@ More about the copy, Keep and `/undo`: [docs/commands.md](docs/commands.md).
 | | Telegram | A cloud model's provider | Your machine |
 |---|---|---|---|
 | Your messages and the replies | yes | yes | yes |
+| Files you send from the phone | yes | yes | yes, in the records |
 | Commands, file changes, reminders and planned requests | yes | yes, the model wrote them | yes |
 | File contents, command output and web searches | when a card, a reply, `/log` or `/sent` shows them | when the agent gets them; a search question always | yes |
 | Files in `private/` | when a card, `/log`, `/sent`, a reminder or a local model's answer shows them | no | yes |
 | The records | what `/log`, `/sent` and an `/undo` card show | no | yes |
 | Bot token and API key | the token | the key | yes |
 
-With an `ollama/...` model, the middle column is empty, and there's no web search. With Claude, a search [reaches others too](docs/web-search.md#who-else-sees-it). Anthropic says [how long it keeps data from the API](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
+With an `ollama/...` model, the middle column is empty, and there's no web search. With Claude, a search [reaches others too](docs/web-search.md#who-else-sees-it). So do [feeds and posts](docs/bridge.md#who-gets-what), with any model. Anthropic says [how long it keeps data from the API](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
 ## Quick start
 
@@ -179,6 +188,7 @@ docker compose up --build --detach
 - `/undo` takes back what was changed from this version on. Older versions of files are in `/export`.
 - A folder in the workspace that is a mount of its own can be read, but no longer changed.
 - Without Docker, the model has no commands any more.
+- If you go back to an older version with `read_file = "first"`, set it to `"ask"` before. The older one takes a file you sent from the phone for the file of that name in the workspace.
 
 If it's from before web search and reminders, you need Docker 28 or newer, and the settings `web_search`, `plan` and `timezone` are new.
 
@@ -210,12 +220,20 @@ You set each tool in `config.toml`. With `log` it runs without asking, and is lo
 | write a file, run a command | `ask`, `off` | `ask` |
 | search the web | `log`, `ask`, `off` | `log`, but asks if it sees a web address |
 | plan a reminder or a request | `log`, `ask`, `off` | `log`, but a request asks |
+| read a feed, if `bridge_url` is set | `log`, `ask`, `off` | `log`, but asks if the query is long or the model is local |
+| send a post, if `bridge_url` is set | `ask`, `off` | `ask` |
 
 If writing is off, a command still runs and prints, but nothing that it changes can be kept. To loosen a tool, edit `config.toml` on Doudou's machine, delete `data/phone.json` and restart. That drops all limits set on the phone.
 
 ## Web search
 
 With a Claude model, the agent can look something up. Its question goes to Anthropic in a request of its own, without a file and without the rest of your conversation. But the model writes that question, so words from your files can end up in it. With `log`, a plain question goes out before you see it; `ask` shows you each one. Costs and limits: [docs/web-search.md](docs/web-search.md).
+
+## Feeds and posts
+
+This is off unless you set `bridge_url`. Then the agent can read Reddit, X and Hacker News, and prepare a post, through a second program on your computer. That program isn't in this repository yet, so for now this describes my own setup.
+
+What the agent looks up goes to those services. The model writes the query, so words from your files can end up in it. A long query waits for your tap, and so does every one from a local model. A post always waits. I've read feeds this way, but not sent a post yet. Details: [docs/bridge.md](docs/bridge.md).
 
 ## Reminders and a morning report
 
@@ -230,6 +248,7 @@ phone, Telegram
 +-- your machine ---------------------------------------------+
 |  daemon: secrets, records, approvals, plans                 | ---> the model you chose
 |      |  passes on reads and approved calls                  |      (Claude, or Ollama here)
+|      |                                                      | ---> the bridge, if you set one
 |      v                                                      |
 |  runner: the workspace folder; no secrets, no network       |
 |      |  copies a folder, and compares the copy afterwards   |
@@ -241,15 +260,15 @@ phone, Telegram
 
 In Docker each has a container of its own. The shell leaves after each command, and Docker starts a clean one. They share a kernel, so this isn't as strict as separate computers.
 
-A fourth container, the gateway, is the daemon's one way out. It connects the daemon to the addresses listed in `compose.yaml`: Telegram, the Claude API and Ollama on this computer. It has no secrets, and what goes to Telegram and Claude passes through it encrypted. To check it, run this while Doudou runs. It ends with `403 Forbidden`:
+A fourth container, the gateway, is the daemon's one way out. It connects the daemon to the addresses listed in `compose.yaml`: Telegram, the Claude API, and on this computer Ollama and the program behind `bridge_url`. It has no secrets, and what goes to Telegram and Claude passes through it encrypted. To check it, run this while Doudou runs. It ends with `403 Forbidden`:
 
 ```bash
 docker compose exec daemon python -c 'from urllib.request import urlopen; urlopen("https://example.com")'
 ```
 
-A bad package in the daemon could still send data out through Telegram, the Claude API or Ollama.
+A bad package in the daemon could still send data out through Telegram, the Claude API, Ollama or that program.
 
-The program is in `doudou/`, about 3,300 lines of Python. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files), `changes.py` (what a card says about them) and `search.py` (what a web search sends).
+The program is in `doudou/`, about 4,000 lines of Python. Start with `gate.py` (the approval), `agent.py` (the loop), `runner.py` (what touches your files), `changes.py` (what a card says about them) and `search.py` (what a web search sends).
 
 ## Tests
 
@@ -268,12 +287,12 @@ The packages and the Python image are pinned, with hashes. So not even a securit
 These come on top of the ones beside the four points.
 
 - One owner, one task at a time. No voice. While a Keep card waits, Doudou takes no other request, but reminders come.
-- In the workspace, `read_file` reads text files. From the phone you can send text messages, photos up to 3.7 MB (JPEG, PNG, WebP, GIF, including multi-photo albums), and PDFs or UTF-8 text files up to 15 MB; local Ollama models read text attachments only.
+- In the workspace, `read_file` reads text files. From the phone you can send text messages, photos up to 3.7 MB (JPEG, PNG, WebP, GIF, including multi-photo albums), and PDFs or UTF-8 text files up to 15 MB. Of a text file, the model gets the first 100,000 bytes. Local Ollama models read text attachments only.
 - A command has Python 3.13 and the basic tools of Debian. It can't use the network, install anything or leave a program running, and it's stopped after two minutes. Links, `.git` and names of more than 255 bytes aren't in its copy. On a busy computer it can wait minutes for its fresh container.
 - **Room for a command.** Its copy is in memory and takes about 200 MB and 24,000 files and folders. What a command changes can hold 30 MB, old and new contents together, without moved files and deleted duplicates. To make more room for the copy, raise `size` and `nr_inodes` of the volume `copy` at the end of `compose.yaml`. The note there has the steps. If you go far beyond that, raise `mem_limit` of `runner` and `shell` too.
 - Never let two runners work on one workspace, such as one in Docker and one without. One can take back what the other is still changing.
 - The conversation is kept in memory. A restart begins a new one, and so do `/start` and a planned request. A long one isn't shortened. At some point you get an error, and send `/start`.
-- Text in a file, in command output or from the web can try to talk the model into something. No change and no command follows from that without your tap. But a plain search, a reminder, or a read of a file that this company had before can, unless you set `web_search`, `plan` and `read_file` to `ask`.
+- Text in a file, in command output or from the web can try to talk the model into something. No change and no command follows from that without your tap. But a plain search, a short query to a feed, a reminder, or a read of a file that this company had before can, unless you set `web_search`, `read_feed`, `plan` and `read_file` to `ask`.
 - Whoever controls your Telegram account can approve calls, read the chat and erase the records. Turn on its two-step verification.
 - Small local models make mistakes. Asked to change one line in a small file, `qwen3.5:4b` kept the rest in 4 of 6 tries, and in 12 of 12 after two more sentences in the prompt. That's a small sample, and the prompt has changed since. The card shows what a change would remove.
 - Forwarded messages, and those that another bot wrote for you, aren't read. They aren't your own words.
