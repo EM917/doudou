@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
 FILE_BYTES = 50 << 20  # the largest file that a bot may send
+INBOX_BYTES = 15 << 20  # the largest photo, PDF or text file that Doudou downloads from the phone
 PAUSES = 2, 10, 60  # seconds before each further try to send something
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
 UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
@@ -134,6 +135,28 @@ class Phone:
     def updates(self, offset, wait=50):
         return self.call("getUpdates", {"offset": offset, "timeout": wait,
                                         "allowed_updates": ["message", "callback_query"]}, timeout=wait + 20)
+
+    def download(self, file_id):
+        """Download a photo or document that the owner sent to the chat, bounded to INBOX_BYTES."""
+        info = self.call("getFile", {"file_id": file_id})
+        path = (info.get("file_path") or "").lstrip("/")
+        if (info.get("file_size") or 0) > INBOX_BYTES:
+            raise TooLarge
+        if not path or ".." in path.split("/"):
+            raise TelegramError(0, "invalid file path")
+        file_url = self.url.replace("/bot", "/file/bot", 1) + path
+        try:
+            with urllib.request.urlopen(file_url, timeout=30) as response:
+                raw = response.read(INBOX_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            raise TelegramError(error.code, "file download failed") from None
+        except urllib.error.URLError as error:
+            raise TelegramError(0, error.reason) from None
+        except Exception as error:
+            raise TelegramError(0, type(error).__name__) from None
+        if len(raw) > INBOX_BYTES:
+            raise TooLarge
+        return raw
 
     def send(self, *args, **options):
         """Send a message and return its number, or raise if Telegram does not take it."""

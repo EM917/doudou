@@ -267,8 +267,8 @@ The packages and the Python image are pinned, with hashes. So not even a securit
 
 These come on top of the ones beside the four points.
 
-- One owner, one task at a time, text messages. No voice. While a Keep card waits, Doudou takes no other request, but reminders come.
-- It reads text files, so no PDFs and photos, and it doesn't take files from the phone.
+- One owner, one task at a time. No voice. While a Keep card waits, Doudou takes no other request, but reminders come.
+- In the workspace, `read_file` reads text files. From the phone you can send text messages, photos (JPEG, PNG, WebP, GIF), PDFs and UTF-8 text files up to 15 MB; local Ollama models read text attachments only.
 - A command has Python 3.13 and the basic tools of Debian. It can't use the network, install anything or leave a program running, and it's stopped after two minutes. Links, `.git` and names of more than 255 bytes aren't in its copy. On a busy computer it can wait minutes for its fresh container.
 - **Room for a command.** Its copy is in memory and takes about 200 MB and 24,000 files and folders. What a command changes can hold 30 MB, old and new contents together, without moved files and deleted duplicates. To make more room for the copy, raise `size` and `nr_inodes` of the volume `copy` at the end of `compose.yaml`. The note there has the steps. If you go far beyond that, raise `mem_limit` of `runner` and `shell` too.
 - Never let two runners work on one workspace, such as one in Docker and one without. One can take back what the other is still changing.
