@@ -155,13 +155,15 @@ class FakeTelegram(Server):
         self.push(message={"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": chat or sender},
                            "text": text, **more})
 
-    def upload_photo(self, raw, caption="", sender=OWNER):
+    def upload_photo(self, raw, caption="", sender=OWNER, media_group_id=None):
         fid = f"pic-{len(self.files) + 1}"
         self.files[fid] = (f"photos/{fid}.jpg", raw)
         msg = {"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": sender},
                "photo": [{"file_id": "thumb-ignored", "file_size": 10}, {"file_id": fid, "file_size": len(raw)}]}
         if caption:
             msg["caption"] = caption
+        if media_group_id:
+            msg["media_group_id"] = media_group_id
         self.push(message=msg)
 
     def upload_document(self, raw, file_name="file.pdf", caption="", sender=OWNER, reported_size=None):

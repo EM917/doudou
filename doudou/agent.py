@@ -111,7 +111,8 @@ class Agent:
         self.alone = False  # whether a planned request runs that the owner did not write to so far
         self.corpus = []  # texts seen in this conversation, to check numbers and quotes in answers
         self.turn_feeds = []  # read_feed calls since the last receipt
-        self.turn_checked = False  # whether this turn fetched outside search or feed text
+        self.outside_checked = False  # whether this conversation fetched outside search or feed text
+        self.has_media = False  # whether binary images or PDFs (whose numbers are not in corpus) were sent
 
     def run(self, item, cancel):
         """Work on one message from the owner until the model is done or `cancel` is set."""
@@ -122,12 +123,18 @@ class Agent:
         self.messages.append({"role": "user", "content": [*blocks, {"type": "text", "text": stamped}]
                               if blocks else stamped})
         self.corpus.append(text)
-        self.turn_feeds, self.turn_checked = [], False
+        self.turn_feeds = []
+        was_media = self.has_media
+        if blocks:
+            self.has_media = True
         self.news, self.words, self.unasked, self.unasked_feeds, self.told = "", "", 0, 0, False
         self.look_again(cancel)  # now, and not only when a tool needs the files
-        for _ in range(MAX_MODEL_CALLS):
+        for step in range(MAX_MODEL_CALLS):
             response = self.ask_model(cancel)
             if response is None:
+                if blocks and step == 0:  # do not leave a rejected PDF or image block poisoning later turns
+                    self.messages.pop()
+                    self.has_media = was_media
                 return
             calls = [block for block in response.content if block.type == "tool_use"]
             if response.stop_reason != "tool_use" or not calls:
@@ -175,13 +182,12 @@ class Agent:
                  for host in sorted({row["host"] for row in rows})
                  if (some := [row for row in rows if row["host"] == host and bool(row["arrived"]) == arrived])]
         lines += format_turn_reads(self.turn_feeds)
-        if words and self.turn_checked:
+        if words and self.outside_checked and not self.has_media:
             body = words.removeprefix(f"{self.model.name}:\n") if self.show_model else words
             if unverified := find_ungrounded_claims(body, self.corpus):
                 lines.append(f"Unverified in source text: {', '.join(unverified)}")
         if (lines or words) and self.phone.answer(words, "\n".join(lines)):
             self.turn_feeds.clear()
-            self.turn_checked = False
             with suppress(sqlite3.Error):  # if this fails, or the phone did not get it, the next receipt has it again
                 self.store.told(rows)
 
@@ -574,7 +580,7 @@ class Agent:
             self.searched |= reply["web"]
             if reply["ok"]:
                 self.corpus.append(reply["text"])
-                self.turn_checked = True
+                self.outside_checked = True
         elif tool == "plan":
             reply = self.plans.add(args, self.model.name, self.searched)
         elif tool == "read_feed":
@@ -583,7 +589,7 @@ class Agent:
             self.turn_feeds.append((call, args["source"], args["query"], bool(reply["ok"]), reply["text"]))
             if reply["ok"]:
                 self.corpus.append(reply["text"])
-                self.turn_checked = True
+                self.outside_checked = True
         elif tool == "send_post":
             reply = self.bridge.publish(args, cancel)
         else:

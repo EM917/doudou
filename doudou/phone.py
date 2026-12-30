@@ -11,7 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
 FILE_BYTES = 50 << 20  # the largest file that a bot may send
-INBOX_BYTES = 15 << 20  # the largest photo, PDF or text file that Doudou downloads from the phone
+INBOX_BYTES = 15 << 20  # the largest PDF or text file that Doudou downloads from the phone
+IMAGE_BYTES = 3_750_000  # 3.75 MB raw -> 5.0 MB base64, Anthropic's per-image limit on the Messages API
 PAUSES = 2, 10, 60  # seconds before each further try to send something
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
 UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
@@ -92,7 +93,7 @@ def fitted(lines, room):
 
 class Phone:
     def __init__(self, token, chat, api="https://api.telegram.org"):
-        self.url, self.chat = f"{api}/bot{token}/", chat
+        self.url, self.file_url, self.chat = f"{api}/bot{token}/", f"{api}/file/bot{token}/", chat
         self.line = ThreadPoolExecutor(1)  # everything goes out in order, and nobody but `send` waits for it
 
     def call(self, method, params, file=None, name="message.txt", timeout=30, files=()):
@@ -137,23 +138,35 @@ class Phone:
                                         "allowed_updates": ["message", "callback_query"]}, timeout=wait + 20)
 
     def download(self, file_id):
-        """Download a photo or document that the owner sent to the chat, bounded to INBOX_BYTES."""
+        """Download a photo or document that the owner sent to the chat, bounded to INBOX_BYTES, with one retry on
+        transient TLS or 5xx drops."""
         info = self.call("getFile", {"file_id": file_id})
         path = (info.get("file_path") or "").lstrip("/")
         if (info.get("file_size") or 0) > INBOX_BYTES:
             raise TooLarge
         if not path or ".." in path.split("/"):
             raise TelegramError(0, "invalid file path")
-        file_url = self.url.replace("/bot", "/file/bot", 1) + path
-        try:
-            with urllib.request.urlopen(file_url, timeout=30) as response:
-                raw = response.read(INBOX_BYTES + 1)
-        except urllib.error.HTTPError as error:
-            raise TelegramError(error.code, "file download failed") from None
-        except urllib.error.URLError as error:
-            raise TelegramError(0, error.reason) from None
-        except Exception as error:
-            raise TelegramError(0, type(error).__name__) from None
+        file_url = self.file_url + path
+        for pause in (*PAUSES[:1], None):
+            try:
+                with urllib.request.urlopen(file_url, timeout=30) as response:
+                    raw = response.read(INBOX_BYTES + 1)
+                break
+            except urllib.error.HTTPError as error:
+                if pause is not None and (error.code == 429 or error.code >= 500):
+                    time.sleep(pause)
+                    continue
+                raise TelegramError(error.code, "file download failed") from None
+            except urllib.error.URLError as error:
+                if pause is not None:
+                    time.sleep(pause)
+                    continue
+                raise TelegramError(0, error.reason) from None
+            except Exception as error:
+                if pause is not None:
+                    time.sleep(pause)
+                    continue
+                raise TelegramError(0, type(error).__name__) from None
         if len(raw) > INBOX_BYTES:
             raise TooLarge
         return raw
