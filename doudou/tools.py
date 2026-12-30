@@ -43,7 +43,9 @@ TOOLS = [
           text="The text of the message or the request."),
     _tool("read_feed", "Read posts or items from an outside source through the host bridge on this computer, such as "
           "reddit or x. Use source=\"list\" and query=\"\" to see what sources and presets the bridge offers. Leave "
-          "private details out of query.",
+          "private details out of query. One that is longer than 120 characters waits until the "
+          "owner has tapped Approve. Addresses of up to 4 posts do not count, but a title at their end does. "
+          "In a planned request a longer one does not run.",
           source="Which source to read, like reddit, x or list.",
           query="What to look for there, like a subreddit, search words, one or more space-separated post URLs, or "
           "empty for the default digest."),

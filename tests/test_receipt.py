@@ -22,8 +22,8 @@ SENT = 'Sent to 127.0.0.1: "notes.md". /sent_'
 MAY = 'May have been sent to 127.0.0.1: "notes.md". /sent_'
 READ = tool("read_file", path="notes.md")
 NOWHERE = "To no company under this name, by the record."
-NO_FILE = ("There is no file with this name now, and the record has none either. Write the path as a receipt shows "
-           "it.")
+NO_FILE = ("There is no file with this name now, and by the record none went to a model. Write the path as a receipt "
+           "shows it.")
 BY_NAME = "The record goes by name: it does not know what a file was called before, or a copy of it."
 
 
@@ -701,3 +701,144 @@ def test_a_yes_for_a_file_is_none_for_what_a_local_model_wrote_into_it(make_rig)
     rig.telegram.message("please")
     card = rig.card(start)
     assert 'Tool: read_file\nPath: "notes.md"\n' in card["shown"]
+
+
+# A file that the owner sends from the phone goes to the company as well.
+
+PDF, PNG = b"%PDF-1.4\nCANARY-pdf", b"\x89PNG\r\n\x1a\nCANARY-photo"
+
+
+def upload(rig, raw, name=None, caption="look"):
+    """Send a file, or a photo without a name. Return the message with the answer."""
+    start = len(rig.telegram.sent)
+    if name:
+        rig.telegram.upload_document(raw, file_name=name, caption=caption)
+    else:
+        rig.telegram.upload_photo(raw, caption=caption)
+    said = shown(rig.said(f"{rig.daemon.agent.model.name}:\n", start))
+    settle(rig)
+    return said
+
+
+@pytest.mark.parametrize("raw, name", [(PDF, "tax.pdf"), (PNG, None), (b"CANARY-text", "list.txt")])
+def test_a_file_from_the_phone_is_named_above_the_answer_and_found_by_its_name(rig, raw, name):
+    shows = name or "photo.jpg"
+    assert upload(rig, raw, name) == f'Sent to 127.0.0.1: "{shows}" from your phone. /sent_1\nclaude-test:\nok'
+    assert talk(rig) == "claude-test:\nok"  # told once
+    assert re.search(r"\nTo 127\.0\.0\.1 from your phone: first /sent_1 .+, last /sent_2 ", went(rig, shows))
+    assert NOWHERE not in went(rig, f'"{shows}"')
+    row, = rig.rows()
+    assert (row["tool"], row["decision"], row["ok"]) == ("attach", "sent by you", 1)
+    assert json.loads(row["args"]) == {"name": shows, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    assert "From you: a file from your phone" in say(rig, "/log 1", "#1 sent by you, ok")
+
+
+def test_a_name_from_the_phone_that_is_in_no_folder_is_said_to_be_in_none(rig):
+    """A command that worked on the folder is still named, because a file of that name may have been there then."""
+    talk(rig, tool("run_command", command="ls"))
+    upload(rig, PNG)
+    said = went(rig, "photo.jpg")
+    assert said.index("from your phone") < said.index("\nThe workspace has no file with this name now.\n") < said.index(
+        "what these commands printed.")
+    (rig.workspace / "photo.jpg").write_text("x")
+    assert "has no file with this name" not in went(rig, "photo.jpg")
+
+
+def test_photos_with_one_name_are_told_apart(rig):
+    for number in (1, 2, 3):
+        said = upload(rig, PNG + b"%d" % number)
+        assert said.startswith(f'Sent to 127.0.0.1: "photo.jpg" from your phone. /sent_{number}\n')
+        rig.telegram.message("/start")
+        settle(rig)
+    rig.model.will_fail(400, "invalid_request_error", "Could not process image")
+    rig.telegram.upload_photo(PNG)
+    rig.said("May have been sent")
+    settle(rig)
+    lines = [line for line in went(rig, "photo.jpg").split("\n") if "from your phone" in line]
+    assert [re.findall(r"/\w+_\d+", line) for line in lines] == [
+        [f"/sent_{n}", f"/sent_{n}", f"/log_{n}"] for n in (1, 2, 3, 4)]
+    assert [line.startswith("To 127.0.0.1") for line in lines] == [True, True, True, False]
+
+
+def test_each_photo_of_an_album_is_named_and_leaves_the_log_to_the_calls(rig):
+    talk(rig, READ)
+    start = len(rig.telegram.sent)
+    for number in range(10):
+        rig.telegram.upload_photo(PNG + b"%d" % number, media_group_id="g")
+    names = ", ".join(f'"photo-{number}.jpg" from your phone' for number in range(1, 11))
+    assert shown(rig.said("claude-test:", start)).startswith(f"Sent to 127.0.0.1: {names}. /sent_3\n")
+    settle(rig)
+    assert "read_file" in (log := say(rig, "/log", "Last tool calls.")) and "photo-" not in log
+
+
+def test_a_file_from_the_phone_is_not_called_the_same_again_as_one_that_was_read(rig):
+    talk(rig, READ)
+    said = upload(rig, b"something else", "notes.md")
+    assert said.startswith('Sent to 127.0.0.1: "notes.md" from your phone. /sent_')
+
+
+def test_the_log_says_how_much_of_a_long_text_goes(rig):
+    upload(rig, b"x" * 100_002, "long.txt")
+    said = say(rig, "/log 1", "#1 sent by you, ok")
+    assert "if it went. Of its 100002 bytes, the first 100000 go there." in said
+
+
+def test_a_refused_photo_does_not_take_the_note_about_an_undo_with_it(rig):
+    talk(rig)
+    rig.daemon.agent.news = "[From Doudou: the owner used /undo]\n"
+    rig.model.will_fail(400, "invalid_request_error", "Could not process image")
+    rig.telegram.upload_photo(PNG)
+    rig.said("Could not process image")
+    settle(rig)
+    talk(rig)
+    assert "the owner used /undo" in str(rig.model.requests[-1]["messages"][-1])
+
+
+def test_a_file_from_the_phone_opens_no_file_of_that_name_in_the_workspace(first):
+    """With "first", the record says which files may go again. What came from the phone is not that file."""
+    assert "from your phone" in upload(first, b"something else", "notes.md")
+    start = len(first.telegram.sent)
+    first.model.will(READ)
+    first.telegram.message("please")
+    card = first.card(start)
+    assert "Tool: read_file" in card["shown"] and "CANARY-notes" not in str(first.model.requests)
+    first.telegram.tap(card["approve"])
+    assert shown(first.said("claude-test:", start)).startswith('Sent to 127.0.0.1: "notes.md". /sent_')
+    settle(first)
+    said = went(first, "notes.md")
+    assert "\nTo 127.0.0.1 by read_file: first " in said and "\nTo 127.0.0.1 from your phone: first /sent_1 " in said
+
+
+def test_a_file_from_the_phone_is_found_although_a_link_has_its_name(rig):
+    (rig.workspace / "link.md").symlink_to("notes.md")
+    upload(rig, b"something else", "link.md")
+    assert went(rig, "link.md").startswith('Where "link.md" went:\nTo 127.0.0.1 from your phone: first /sent_1 ')
+    assert NOWHERE in went(rig, "notes.md")
+
+
+def test_a_file_from_the_phone_that_the_company_refused_may_have_been_sent_and_does_not_go_again(rig):
+    rig.model.will_fail(400, "invalid_request_error", "Could not process PDF")
+    rig.telegram.upload_document(PDF, file_name="broken.pdf")
+    assert shown(rig.said("May have been sent")) == (
+        'May have been sent to 127.0.0.1: "broken.pdf" from your phone. /sent_1')
+    settle(rig)
+    assert talk(rig) == "claude-test:\nok"
+    assert [row["request"] for row in rig.rows("carried")] == [1] and "broken.pdf" not in str(rig.model.requests[-1])
+
+
+def test_a_file_from_the_phone_that_cannot_be_recorded_is_not_sent(rig, monkeypatch):
+    def fail(*args):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(rig.daemon.store, "attach", fail)
+    rig.telegram.upload_document(PDF, file_name="tax.pdf")
+    rig.said("What you sent could not be written to your records (OperationalError), so nothing of it went to a model.")
+    settle(rig)
+    assert not rig.model.requests
+    assert talk(rig) == "claude-test:\nok" and "tax.pdf" not in str(rig.model.requests)
+
+
+def test_a_file_from_the_phone_goes_to_a_local_model_and_to_no_company(make_rig):
+    rig = make_rig(models=("ollama/qwen:4b",))
+    rig.start_daemon()
+    assert upload(rig, b"CANARY-text", "list.txt") == "ollama/qwen:4b:\nok"
+    assert "\nTo your own model at 127.0.0.1 from your phone: first /sent_1 " in went(rig, "list.txt")

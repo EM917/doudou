@@ -454,7 +454,8 @@ def test_a_request_that_ran_alone_gets_ten_searches_and_waits_for_no_card(make_r
         "for it here."]
     assert not any("Approve this call?" in item.get("text", "") for item in rig.telegram.sent[start:])
     results = [result["content"] for result in rig.model.results()]
-    assert all(f"Answer {number}." in results[number] for number in range(10)) and results[10:] == [agent.ENOUGH] * 3
+    assert all(f"Answer {number}." in results[number] for number in range(10)) and results[10:] == [
+        agent.ENOUGH.format("10 searches")] * 3
     assert len(searches(rig.model)) == 10
     assert [rig.daemon.store.get("calls", number)["decision"] for number in (11, 12, 13, 14)] == [
         "searched, not asked"] + ["denied: the plan had its searches"] * 3

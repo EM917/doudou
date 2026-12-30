@@ -84,6 +84,19 @@ def test_a_plain_search_does_not_ask_and_opens_no_page(free_rig):
     assert NOTE in rig.card()["shown"]
 
 
+@pytest.mark.parametrize("found, missing", [
+    ([cited("It rose 12.5% there.", ON_RESULT)], "88.7%"), ([], "88.7%, 12.5%")])  # the second search has no answer
+def test_after_a_search_the_numbers_of_the_answer_are_checked(free_rig, found, missing):
+    """Not against the terms of the search, which are a model's own words."""
+    rig = free_rig
+    rig.model.will(tool("web_search", question=QUESTION))
+    rig.model.will(*lookup("web_search", [RESULT], query="fell 88.7%"), *found)
+    rig.model.will(text("It fell 88.7% here and rose 12.5% there."))
+    rig.telegram.message("please")
+    said = html.unescape(rig.said("claude-test:\nIt fell")["text"])
+    assert f"Not found in what it read: {missing}</blockquote>" in said
+
+
 @pytest.mark.parametrize("answer", ["approve", "deny"])
 def test_a_question_with_an_address_always_asks(free_rig, answer):
     rig, question = free_rig, "What does https://forecast.example/today say?"

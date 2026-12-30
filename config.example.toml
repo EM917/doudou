@@ -49,6 +49,7 @@ run_command = "ask"  # "ask" or "off". Commands run on a copy of your files, and
 web_search = "log"   # "log": searches without asking, and is logged. "ask" or "off". Without this line: "ask"
 # Reminders, and requests that start at a set time. A request always waits for your Approve before it is planned.
 plan = "log"         # "log": sets a reminder without asking, and is logged. "ask" or "off". Without this line: "ask"
-# Outside feeds and posts through bridge_url, when that setting is turned on above.
-read_feed = "log"    # "log", "ask" or "off". Without this line: "ask"
+# Outside feeds and posts through bridge_url, when that setting is turned on above. A long query to a feed waits for
+# your Approve in any case, and so does each one from a local model.
+read_feed = "log"    # "log": reads without asking, and is logged. "ask" or "off". Without this line: "ask"
 send_post = "ask"    # "ask" or "off". Sends preview images first when the bridge renders them

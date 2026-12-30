@@ -2,6 +2,7 @@
 The settings say if it also asks before a read, a web search or a reminder."""
 import json
 import os
+import re
 import sqlite3
 import time
 from contextlib import suppress
@@ -9,9 +10,9 @@ from threading import Event, Timer
 
 import anthropic
 
-from doudou.bridge import Bridge
+from doudou.bridge import QUERY_ALONE, SOURCES, Bridge, says_much
 from doudou.changes import DIFF_LINES, MEMORY, describe, quote, swapped, text_of, text_side
-from doudou.grounding import find_ungrounded_claims, format_turn_reads
+from doudou.grounding import find_ungrounded_claims, format_turn_reads, in_quotes
 from doudou.models import Model, RunsElsewhere
 from doudou.phone import BLANK, FILE_BYTES, TelegramError, TooLarge, marked, size_on_card, visible
 from doudou.search import holds_address, search
@@ -74,8 +75,11 @@ files may be wrong. Read a file again before you use or change it.]
 CLOSED = "Refused: private/ is closed to commands and to every cloud model. Nothing was read or changed."
 RIGHTS = "Left out, because changed permissions of folders are not kept"
 
-ENOUGH = (f"Nothing ran. A planned request gets {MAX_UNASKED} searches without a tap and no card for more, because the "
-          "owner may be away. Finish with what you have, and say what you could not look up.")
+LIMITS = {"web_search": f"{MAX_UNASKED} searches", "read_feed": f"{MAX_UNASKED_FEEDS} reads of feeds"}
+ENOUGH = ("Nothing ran. A planned request gets {} without a tap and no card for more, because the owner may be away. "
+          "Finish with what you have, and say what you could not look up.")
+TOO_LONG = (f"Nothing ran. In a planned request, a query of read_feed has {QUERY_ALONE} characters at most, because a "
+            "longer one waits for a tap and the owner may be away. Use fewer words, or several reads.")
 
 NOT_ASKED = {"read_file": "read, not asked", "web_search": "searched, not asked", "plan": "set, not asked",
              "read_feed": "read feed, not asked"}
@@ -95,6 +99,7 @@ class Agent:
         self.models = {name: Model(name, config, store, phone.tell) for name in config.models}
         self.searcher = config.search_model and (self.models.get(config.search_model)
                                                  or Model(config.search_model, config, store, phone.tell))
+        self.turn_feeds = []  # read_feed calls that the owner was not told of yet
         self.start_over()
 
     def start_over(self):
@@ -110,21 +115,28 @@ class Agent:
         self.words = ""  # what the owner wrote in place of a tap, until it is in the conversation
         self.alone = False  # whether a planned request runs that the owner did not write to so far
         self.corpus = []  # texts seen in this conversation, to check numbers and quotes in answers
-        self.turn_feeds = []  # read_feed calls since the last receipt
-        self.outside_checked = False  # whether this conversation fetched outside search or feed text
+        self.checks = 0  # for how many messages, with this one, answers are checked; a search or a feed starts it
         self.has_media = False  # whether binary images or PDFs (whose numbers are not in corpus) were sent
 
     def run(self, item, cancel):
         """Work on one message from the owner until the model is done or `cancel` is set."""
         if not self.messages:  # fixed for the whole conversation, for the same reason; handle checks each call
             self.tools = [tool for tool in self.known if self.choices.level(tool["name"]) != "off"]
-        blocks, text = (item["blocks"], item["text"]) if isinstance(item, dict) else ((), item)
+        blocks, text, files = ((item["blocks"], item["text"], item["files"]) if isinstance(item, dict)
+                               else ((), item, ()))
+        try:
+            took = tuple((self.store.attach(*file), file[0]) for file in files)
+        except (sqlite3.Error, OSError) as error:
+            self.phone.tell(f"What you sent could not be written to your records ({type(error).__name__}), so nothing "
+                            "of it went to a model. Send it again.")
+            return
+        before = self.has_media, self.carries, self.news
+        self.carries += took
         stamped = f"[{self.plans.stamp()}]\n{self.news}{text}"
         self.messages.append({"role": "user", "content": [*blocks, {"type": "text", "text": stamped}]
                               if blocks else stamped})
-        self.corpus.append(text)
-        self.turn_feeds = []
-        was_media = self.has_media
+        self.corpus.append(self.news + text)
+        self.checks = max(0, self.checks - 1)
         if blocks:
             self.has_media = True
         self.news, self.words, self.unasked, self.unasked_feeds, self.told = "", "", 0, 0, False
@@ -134,7 +146,8 @@ class Agent:
             if response is None:
                 if blocks and step == 0:  # do not leave a rejected PDF or image block poisoning later turns
                     self.messages.pop()
-                    self.has_media = was_media
+                    self.corpus.pop()
+                    self.has_media, self.carries, self.news = before
                 return
             calls = [block for block in response.content if block.type == "tool_use"]
             if response.stop_reason != "tool_use" or not calls:
@@ -144,6 +157,8 @@ class Agent:
                 self.say(text)
             self.got = []
             results = [self.run_tool(block, cancel) for block in calls]
+            # Also what failed, because the model can say why. But the terms of a search are its own words.
+            self.corpus += [re.sub(r"(?m)^Searched for: .*", "", result["content"]) for result in results]
             if self.words:  # behind the results and never in one, because what a result holds is data
                 self.corpus.append(self.words)
                 results.append({"type": "text", "text": f"[{self.plans.stamp()}]\n{self.words}"})
@@ -157,14 +172,15 @@ class Agent:
 
     def run_plan(self, text, cancel):
         """Work on a planned request. Until the owner writes something, nobody may be there to answer a card."""
-        self.alone, self.refused = True, 0
+        self.alone, self.refused = True, []
         try:
             self.run(text, cancel)
         finally:
             self.alone = False
-        if self.refused:  # only now, because words from the owner before the end are not read, or deny a card
-            self.phone.tell(f"This plan had its {MAX_UNASKED} searches, so {self.refused} more did not run. /log shows "
-                            "what they were. If you want one of them, ask for it here.")
+        had = " ".join(f"This plan had its {many}, so {missed} more did not run." for name, many in LIMITS.items()
+                       if (missed := self.refused.count(name)))
+        if had:  # only now, because words from the owner before the end are not read, or deny a card
+            self.phone.tell(f"{had} /log shows what they were. If you want one of them, ask for it here.")
 
     def say(self, text):
         """Pass on the model's words, under its name unless the owner turned that off: without it, they could pass for
@@ -172,7 +188,8 @@ class Agent:
         self.receipt(f"{self.model.name}:\n{text}" if self.show_model else text)
 
     def receipt(self, words=""):
-        """Tell what files and outputs went to a company, by the record, if the owner was not told yet."""
+        """Tell what files and outputs went to a company, by the record, if the owner was not told yet. Then what was
+        asked for through the bridge, and which numbers and quotes of the answer are in nothing that was read."""
         try:
             rows, lines = self.store.untold(), []
         except Exception as error:  # the answer must not get lost with this
@@ -182,10 +199,13 @@ class Agent:
                  for host in sorted({row["host"] for row in rows})
                  if (some := [row for row in rows if row["host"] == host and bool(row["arrived"]) == arrived])]
         lines += format_turn_reads(self.turn_feeds)
-        if words and self.outside_checked and not self.has_media:
+        if words and self.checks and not self.has_media:
             body = words.removeprefix(f"{self.model.name}:\n") if self.show_model else words
-            if unverified := find_ungrounded_claims(body, self.corpus):
-                lines.append(f"Unverified in source text: {', '.join(unverified)}")
+            try:
+                if missing := find_ungrounded_claims(body, self.corpus):
+                    lines.append(f"Not found in what it read: {', '.join(missing)}")
+            except Exception as error:  # nor with this
+                lines.append(f"The numbers in this answer could not be checked ({type(error).__name__}).")
         if (lines or words) and self.phone.answer(words, "\n".join(lines)):
             self.turn_feeds.clear()
             with suppress(sqlite3.Error):  # if this fails, or the phone did not get it, the next receipt has it again
@@ -311,9 +331,11 @@ class Agent:
 
     def may_go(self, path):
         """Whether this file went to the model's company before, by the record, or goes with the next request. What was
-        put in its place since then can be something else, which the owner was not asked about."""
+        put in its place since then can be something else, which the owner was not asked about. A file from the phone
+        opens none in the workspace, whatever its name is."""
         host = self.model.host
-        reads = [*self.got, *((row["call"], row["path"]) for row in self.store.went() if row["host"] == host)]
+        reads = [*self.got, *((row["call"], row["path"]) for row in self.store.went()
+                              if row["host"] == host and row["tool"] == "read_file")]
         last = max((call for call, its in reads if its == path), default=None)
         return last is not None and not self.store.rewritten(path, host, last)
 
@@ -322,9 +344,18 @@ class Agent:
         if name == "read_file" and self.choices.level(name) == "first":  # the record is the list of files that may go
             return not (self.model.local or self.may_go(request["args"]["target"]))
         if name == "read_feed":
-            return self.private or self.unasked_feeds == MAX_UNASKED_FEEDS
+            return bool(self.why_feed_asks(args))
         return (name == "web_search" and (holds_address(args["question"]) or self.unasked == MAX_UNASKED)
                 or name == "plan" and args["kind"] == "request")
+
+    def why_feed_asks(self, args):
+        """The reason why a read waits for the owner at the level "log", or nothing."""
+        if says_much(args["source"], args["query"]):
+            return f"the query has more than {QUERY_ALONE} characters, so it could hold a part of a file"
+        if self.model.local and (args["source"], args["query"]) != ("list", ""):
+            return "with a local model nothing else of this conversation goes further than Telegram"
+        return (f"{MAX_UNASKED_FEEDS} reads for this message ran without a card" if self.unasked_feeds
+                == MAX_UNASKED_FEEDS else "")
 
     def handle(self, call, name, args, cancel):
         """Get a decision for a logged call and run it if allowed. Return whether it worked, and the result."""
@@ -342,9 +373,13 @@ class Agent:
             text = "The owner turned this tool off. Nothing ran."
         elif (name == "web_search" and self.unasked == MAX_UNASKED
               or name == "read_feed" and self.unasked_feeds == MAX_UNASKED_FEEDS) and self.alone:
-            self.store.decide(call, "denied: the plan had its searches")
-            self.refused += 1
-            text = ENOUGH
+            self.store.decide(call, f"denied: the plan had its {'searches' if name == 'web_search' else 'feeds'}")
+            self.refused.append(name)
+            text = ENOUGH.format(LIMITS[name])
+        elif (name == "read_feed" and self.alone and self.choices.level(name) == "log"
+              and says_much(args["source"], args["query"])):
+            self.store.decide(call, "denied: too long a query for a plan")
+            text = TOO_LONG
         else:
             request, text = self.prepare(name, args, cancel)
             if not request:
@@ -516,8 +551,11 @@ class Agent:
             if self.model.local and args["kind"] == "request":
                 about += "A cloud model does not get it.\n"
         elif tool == "read_feed":
-            about = (f"Reads from: {quote(args['source'])} via the host bridge at {self.bridge.url}\n"
-                     "The query can reach that outside service.\n")
+            about = (f"Reads from: {in_quotes(args['source'])} via the host bridge at {self.bridge.url}\n"
+                     + "Doudou does not know this source.\n" * (args["source"] not in SOURCES)
+                     + "The query can reach that outside service.\n")
+            if self.choices.level(name) == "log":
+                about += f"This one asks because {self.why_feed_asks(args)}.\n"
             block = args["query"] or "(latest items)"
         elif tool == "send_post":
             images = self.bridge.staged_images(args["image_sha256"]) if self.bridge else ()
@@ -525,7 +563,7 @@ class Agent:
                 raise TelegramError(0, "preview images are missing")
             if images:
                 count = f"{len(images)} preview image{'s' * (len(images) > 1)}"
-                self.phone.send_photos(images, f"#{call} {count} for {args['target']}")
+                self.phone.send_photos(images, f"#{call} {count} for {in_quotes(args['target'])}")
             head = f"Title: {quote(args['title'])}\n" if args["title"] else ""
             pics = f"Images: {len(images)} shown above\n" if images else ""
             about = (f"Target: {quote(args['target'])} ({args['summary']})\n{head}{pics}"
@@ -578,18 +616,14 @@ class Agent:
             today = f"{self.plans.now():%Y-%m-%d}"
             reply = search(self.looks_up, args["question"], today, cancel, approved)
             self.searched |= reply["web"]
-            if reply["ok"]:
-                self.corpus.append(reply["text"])
-                self.outside_checked = True
+            self.checks = 2  # also if it failed, because then a model may fill the gap from memory
         elif tool == "plan":
             reply = self.plans.add(args, self.model.name, self.searched)
         elif tool == "read_feed":
             reply = self.bridge.read(args["source"], args["query"], cancel)
             self.searched |= reply["web"]
-            self.turn_feeds.append((call, args["source"], args["query"], bool(reply["ok"]), reply["text"]))
-            if reply["ok"]:
-                self.corpus.append(reply["text"])
-                self.outside_checked = True
+            self.turn_feeds.append((call, args["source"], args["query"], reply["ok"], reply.get("size", 0)))
+            self.checks = 2
         elif tool == "send_post":
             reply = self.bridge.publish(args, cancel)
         else:
@@ -610,7 +644,6 @@ class Agent:
         if reply["ok"] and tool in ("read", "try"):  # a command that printed nothing can still tell by names of links
             self.got.append((call, args["target"] if tool == "read" else None))
             self.private |= args.get("private", False)
-            self.corpus.append(reply["text"])
         elif tool == "change":
             if reply["ok"] is None:  # not `cancel`, because /stop does not end this question
                 reply["ok"], reply["text"], _ = self.settled(args["changes"], Event(), reply["text"])
@@ -655,9 +688,10 @@ def printed(reply):
 def item(row):
     """How a receipt names what was sent."""
     if row["path"] is not None:
-        return visible(quote(row["path"])) + " again" * bool(row["before"])
+        return (visible(quote(row["path"])) + " from your phone" * (row["tool"] == "attach")
+                + " again" * bool(row["before"]))
     command = json.loads(row["args"])["command"]
-    return f"output of #{row['call']} {visible(quote(command[:30] + '...' * (len(command) > 30)))}"
+    return f"output of #{row['call']} {in_quotes(command[:30] + '...' * (len(command) > 30))}"
 
 
 def some(names):
