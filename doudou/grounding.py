@@ -114,7 +114,7 @@ def _known(texts):
 
 def _words(text):
     """Only the words, because a quote can differ in line breaks, capitals, curly signs and marks around a word."""
-    return f" {' '.join(re.findall(r'[^\W_]+', text.lower()))} "
+    return " " + " ".join(re.findall(r"[^\W_]+", text.lower())) + " "
 
 
 def find_ungrounded_claims(answer, corpus):
