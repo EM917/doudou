@@ -16,6 +16,9 @@ class Server:
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                fake.answer_get(self)
+
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 fake.answer(self, body)
@@ -35,6 +38,9 @@ class Server:
         self.http.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, args=(0.02,), daemon=True).start()
+
+    def answer_get(self, handler):
+        handler.reply(404, b"not found", "text/plain")
 
     def close(self):
         self.http.shutdown()
@@ -76,23 +82,38 @@ def links(text):
 
 class FakeTelegram(Server):
     def __init__(self):
-        self.updates, self.sent, self.failing, self.closed = [], [], {}, False
+        self.updates, self.sent, self.failing, self.files, self.closed = [], [], {}, {}, False
         self.numbers = itertools.count(1)  # of messages; both sides together, as in a real chat with a bot
         self.hold = None  # how many seconds the latest request for updates was ready to wait
         self.confirmed = 0  # a request for update 5 confirms those before it, and they are not sent again
         super().__init__()
+
+    def answer_get(self, handler):
+        if "/file/bot" in handler.path:
+            rel = handler.path.split("/file/", 1)[1].partition("/")[2]
+            for path, raw in self.files.values():
+                if path == rel:
+                    return handler.reply(200, raw, "application/octet-stream")
+        handler.reply(404, b'{"ok": false, "description": "file not found"}')
 
     def answer(self, handler, body):
         method = handler.path.rsplit("/", 1)[1]
         kind = handler.headers["Content-Type"]
         if kind.startswith("multipart/"):
             message = email.message_from_bytes(b"Content-Type: " + kind.encode() + b"\r\n\r\n" + body)
-            parts = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True).decode()
-                     for part in message.get_payload()}
-            document = parts.pop("document")
-            params = {key: json.loads(value) if key == "reply_markup" else value for key, value in parts.items()}
+            parts, photos = {}, []
+            for part in message.get_payload():
+                name = part.get_param("name", header="content-disposition")
+                raw = part.get_payload(decode=True)
+                if part.get_content_type().startswith("image/"):
+                    photos.append(raw)
+                else:
+                    parts[name] = raw.decode()
+            document = parts.pop("document", None)
+            params = {key: json.loads(value) if key in ("reply_markup", "media") else value
+                      for key, value in parts.items()}
         else:
-            params, document = json.loads(body), None
+            params, document, photos = json.loads(body), None, []
         with self.changed:
             if method == "getUpdates":
                 if self.closed:
@@ -104,6 +125,14 @@ class FakeTelegram(Server):
             if self.failing.get(method):
                 code, extra = self.failing[method].pop(0)
                 return handler.reply(code, json.dumps({"ok": False, "description": "test", **extra}).encode())
+            if method == "getFile":
+                item = self.files.get(params["file_id"])
+                if not item:
+                    return handler.reply(400, b'{"ok": false, "description": "bad file_id"}')
+                path, raw = item
+                return handler.reply(200, json.dumps({
+                    "ok": True, "result": {"file_id": params["file_id"], "file_path": path, "file_size": len(raw)},
+                }).encode())
             if "text" in params:
                 params["text"] = cleaned(params["text"])
             if params.get("parse_mode"):  # names in fixed width go in a list, so that a test can read the text as it is
@@ -112,9 +141,10 @@ class FakeTelegram(Server):
                 params["links"] = links(params[key])
                 params[key] = re.sub("</?code>", "", params[key])
             number = next(self.numbers)
-            self.sent.append({"method": method, "document": document, "number": number, **params})
+            self.sent.append({"method": method, "document": document, "photos": photos, "number": number, **params})
             self.changed.notify_all()
-            handler.reply(200, json.dumps({"ok": True, "result": {"message_id": number}}).encode())
+            result = [{"message_id": number}] if method == "sendMediaGroup" else {"message_id": number}
+            handler.reply(200, json.dumps({"ok": True, "result": result}).encode())
 
     def push(self, **update):
         with self.changed:
@@ -124,6 +154,27 @@ class FakeTelegram(Server):
     def message(self, text, sender=OWNER, chat=None, **more):
         self.push(message={"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": chat or sender},
                            "text": text, **more})
+
+    def upload_photo(self, raw, caption="", sender=OWNER, media_group_id=None):
+        fid = f"pic-{len(self.files) + 1}"
+        self.files[fid] = (f"photos/{fid}.jpg", raw)
+        msg = {"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": sender},
+               "photo": [{"file_id": "thumb-ignored", "file_size": 10}, {"file_id": fid, "file_size": len(raw)}]}
+        if caption:
+            msg["caption"] = caption
+        if media_group_id:
+            msg["media_group_id"] = media_group_id
+        self.push(message=msg)
+
+    def upload_document(self, raw, file_name="file.pdf", caption="", sender=OWNER, reported_size=None):
+        fid = f"doc-{len(self.files) + 1}"
+        self.files[fid] = (f"documents/{fid}_{file_name}", raw)
+        msg = {"message_id": next(self.numbers), "from": {"id": sender}, "chat": {"id": sender},
+               "document": {"file_id": fid, "file_name": file_name,
+                            "file_size": len(raw) if reported_size is None else reported_size}}
+        if caption:
+            msg["caption"] = caption
+        self.push(message=msg)
 
     def tap(self, data, sender=OWNER):
         self.push(callback_query={"id": "tap", "from": {"id": sender}, "data": data})

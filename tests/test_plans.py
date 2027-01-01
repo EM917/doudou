@@ -12,8 +12,9 @@ import pytest
 from conftest import wait_until
 from fakes import lookup, text, timeless, tool
 from test_choices import start_with
+from test_search import searches
 
-from doudou import config, daemon, phone, plans
+from doudou import agent, config, daemon, phone, plans
 from doudou.phone import TelegramError
 
 SETTINGS = 'timezone = "America/Los_Angeles"\n[tools]\nplan = "log"'
@@ -340,7 +341,9 @@ def test_during_a_task_a_reminder_comes_and_a_request_waits(rig, clock):
     count = len(rig.model.requests)
     rig.telegram.tap(card["approve"])
     day = "on Thursday, 2026-12-24 at 08:00"
-    rig.said(f"Plan 1, once, {day}, due {day}: this request starts now", start)
+    assert shown(rig.said("starts now", start)) == (
+        f"Plan 1, once, {day}, due {day}: this request starts now, in a new conversation.\n"
+        "Model: claude-test\nRequests go to: 127.0.0.1\n| look at the mail")
     rig.model.wait_for_requests(count + 2)
     assert len(rig.model.requests[-1]["messages"]) == 1
 
@@ -354,8 +357,7 @@ def test_a_due_request_is_a_new_conversation_with_the_plans_for_today(rig, clock
     clock.set("2026-12-24 08:00")
     rig.model.will(tool("run_command", command="touch canary"))
     assert shown(rig.said("starts now", start)) == (
-        "Plan 1, every day at 08:00: this request starts now, in a new conversation.\n"
-        "Model: claude-test\nRequests go to: 127.0.0.1\n| What is open?")
+        "Plan 1, every day at 08:00, starts now with claude-test. /plans shows its text.")
     card = rig.card(after=start)  # what it wants to do still waits
     assert not rig.commands
     assert rig.model.requests[count]["messages"] == [{"role": "user", "content": """\
@@ -423,6 +425,69 @@ def test_no_answer_to_a_request_that_ran_alone_means_no(make_rig, clock):
         rig.model.requests[2]["messages"][0]["content"])
 
 
+def ten_answers(rig):
+    """What ten searches get back. Until these are used up, each request to the model takes one."""
+    for number in range(10):
+        rig.model.will(*lookup("web_search", [], query="news"), text(f"Answer {number}."))
+
+
+def questions(start, end):
+    return [tool("web_search", question=f"Question {number}?") for number in range(start, end)]
+
+
+def test_a_request_that_ran_alone_gets_ten_searches_and_waits_for_no_card(make_rig, clock):
+    """At eight in the morning the owner may be asleep. A card for each further search held up the report for five
+    minutes, and then nothing had run."""
+    rig = make_rig(settings=f'{SETTINGS}\nweb_search = "log"')
+    rig.start_daemon()
+    put(rig, "Write the news.", kind="request")
+    start = len(rig.telegram.sent)
+    rig.model.will(*questions(0, 12), tool("web_search", question="What does example.com say?"))
+    ten_answers(rig)
+    rig.model.will(text("Good morning."))
+    clock.set("2026-12-24 15:00")
+    rig.said("so 3 more did not run", start)
+    rig.idle()
+    assert [shown(item) for item in rig.telegram.sent[start:]][-2:] == [  # not ahead of the report
+        "claude-test:\nGood morning.",
+        "This plan had its 10 searches, so 3 more did not run. /log shows what they were. If you want one of them, ask "
+        "for it here."]
+    assert not any("Approve this call?" in item.get("text", "") for item in rig.telegram.sent[start:])
+    results = [result["content"] for result in rig.model.results()]
+    assert all(f"Answer {number}." in results[number] for number in range(10)) and results[10:] == [
+        agent.ENOUGH.format("10 searches")] * 3
+    assert len(searches(rig.model)) == 10
+    assert [rig.daemon.store.get("calls", number)["decision"] for number in (11, 12, 13, 14)] == [
+        "searched, not asked"] + ["denied: the plan had its searches"] * 3
+    start = len(rig.telegram.sent)
+    rig.model.will(*questions(20, 31))  # the owner is there now
+    rig.telegram.message("look these up")
+    assert "| Question 30?\n" in rig.card(after=start)["shown"] and len(searches(rig.model)) == 20
+
+
+def test_who_answers_a_planned_request_gets_cards_for_more_searches(make_rig, clock):
+    rig = make_rig(settings=f'{SETTINGS}\nweb_search = "log"')
+    rig.start_daemon()
+    put(rig, "Write the news.", kind="request")
+    start = len(rig.telegram.sent)
+    rig.model.will(*questions(0, 12), tool("run_command", command="touch canary"))
+    ten_answers(rig)
+    rig.model.will(*questions(20, 31))
+    clock.set("2026-12-24 15:00")
+    card = rig.card(after=start)  # what is not a search still waits
+    assert "touch canary" in card["shown"] and len(searches(rig.model)) == 10
+    rig.telegram.message("no, search more")
+    assert "| Question 30?\n" in rig.card(after=card["next"])["shown"]
+    assert len(searches(rig.model)) == 20
+
+
+def test_the_model_is_told_how_many_searches_it_has(rig):
+    rig.telegram.message("hello")
+    rig.model.wait_for_requests(1)
+    system = json.dumps(rig.model.requests[0]["system"])
+    assert f" {agent.MAX_UNASKED} of them go without a card" in system and "{" not in agent.SYSTEM
+
+
 def test_text_from_the_web_does_not_reach_a_request_without_a_word(make_rig, clock):
     """A reminder is set without a tap, also in a conversation that read a page. A request for that day gets its text."""
     rig = make_rig(settings=f'{SETTINGS}\nweb_search = "log"')
@@ -447,13 +512,13 @@ def test_after_a_sleep_a_plan_comes_once_with_the_time_it_was_due(rig, clock):
     put(rig, "take the pills", "2026-12-24 08:00", "daily")
     put(rig, "What is open?", "2026-12-24 08:00", "daily", "request")
     clock.set("2026-12-27 10:00")
-    late = ", due on Thursday, 2026-12-24 at 08:00:"
-    rig.said(f"Plan 2, every day at 08:00{late} this request starts now")
+    late = ", due on Thursday, 2026-12-24 at 08:00"
+    rig.said(f"Plan 2, every day at 08:00{late}, starts now with claude-test.")
     rig.said("Reminder 1")
     wait_until(lambda: len(rig.model.requests) >= 5)
     several_rounds(rig)
-    assert reminders(rig) == [f"Reminder 1, set by claude-test on 2026-12-23{late}\n| take the pills"]
-    assert len(rig.model.requests) == 5 and late[:-1] in rig.model.requests[-1]["messages"][0]["content"]
+    assert reminders(rig) == [f"Reminder 1, set by claude-test on 2026-12-23{late}:\n| take the pills"]
+    assert len(rig.model.requests) == 5 and late in rig.model.requests[-1]["messages"][0]["content"]
     assert [entry["at"] for entry in on_file(rig)["plans"]] == ["2026-12-28 08:00"] * 2
 
 
@@ -638,7 +703,7 @@ def test_the_chosen_model_runs_it_and_gets_no_text_from_a_local_conversation(mak
     put(rig, "buy milk")
     put(rig, "buy bread", "2026-12-25 15:00")
     clock.set("2026-12-24 08:00")
-    assert "\nModel: claude-test\nRequests go to: 127.0.0.1\n" in rig.said("Plan 2, every day at 08:00: ")["text"]
+    rig.said("Plan 2, every day at 08:00, starts now with claude-test.")
     rig.model.wait_for_requests(7)
     assert ("- 2026-12-24 15:00, message: (kept from you: a local model set it)\n"
             '- 2026-12-24 15:00, message: "buy milk"]\n\nWhat is planned?') in (
@@ -676,7 +741,7 @@ def test_a_request_that_a_local_model_wrote_does_not_go_to_a_cloud_model(make_ri
     rig.telegram.message("/model 1")
     rig.said("Model: ollama/qwen:4b", start)
     clock.set("2026-12-25 08:00")  # it is still there, for the model that it was approved for
-    rig.said("Plan 1, every day at 08:00: this request starts now")
+    rig.said("Plan 1, every day at 08:00, starts now with ollama/qwen:4b.")
     rig.ollama.wait_for_requests(3)
     assert "CANARY" in rig.ollama.requests[-1]["messages"][0]["content"] and not rig.model.requests
 

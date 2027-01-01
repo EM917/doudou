@@ -8,6 +8,10 @@ allowed_user_id = 1  # nobody, until Doudou prints yours (Quick start, step 5)
 #   "ollama/..."  goes to Ollama on this computer, for example "ollama/qwen3.5:9b"
 models = ["claude-opus-5-6"]
 
+# The Claude model that looks things up on the web. Without this line, the one you are talking to does. Most of what a
+# search costs is the text of its results, so a cheaper model here saves the most. It also understands less.
+# search_model = "claude-haiku-5-5"
+
 # true: refuse to start if a model in the list is not on this computer.
 local_only = false
 
@@ -27,6 +31,10 @@ timezone = "UTC"
 # Doudou runs in Docker.
 # ollama_url = "http://127.0.0.1:11435"
 
+# Optional host bridge on this computer for reading outside feeds (like Reddit or X) and sending approved posts
+# (like Xiaohongshu card posts). In Docker, use "http://host.docker.internal:11436".
+# bridge_url = "http://127.0.0.1:11436"
+
 # What each tool may do. The phone can make these stricter, never looser. Whatever stands here, files in the folder
 # workspace/private/ go to no cloud model and to no command.
 [tools]
@@ -41,3 +49,7 @@ run_command = "ask"  # "ask" or "off". Commands run on a copy of your files, and
 web_search = "log"   # "log": searches without asking, and is logged. "ask" or "off". Without this line: "ask"
 # Reminders, and requests that start at a set time. A request always waits for your Approve before it is planned.
 plan = "log"         # "log": sets a reminder without asking, and is logged. "ask" or "off". Without this line: "ask"
+# Outside feeds and posts through bridge_url, when that setting is turned on above. A long query to a feed waits for
+# your Approve in any case, and so does each one from a local model.
+read_feed = "log"    # "log": reads without asking, and is logged. "ask" or "off". Without this line: "ask"
+send_post = "ask"    # "ask" or "off". Sends preview images first when the bridge renders them

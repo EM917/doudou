@@ -30,7 +30,8 @@ def test_a_good_setup_loads_and_does_not_print_secrets(setup):
 def test_a_tool_that_the_file_does_not_name_asks_unless_it_reads(setup):
     """A file from before a tool was there must not let that tool run without asking."""
     assert config.load(setup()).tools == {
-        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask", "plan": "ask"}
+        "read_file": "log", "write_file": "ask", "run_command": "ask", "web_search": "ask", "plan": "ask",
+        "read_feed": "ask", "send_post": "ask"}
     assert config.load(setup(GOOD + '[tools]\nweb_search = "log"\n')).tools["web_search"] == "log"
 
 
@@ -60,13 +61,19 @@ def test_a_key_in_the_shell_does_not_replace_the_one_in_the_file(setup, monkeypa
     ({"settings": GOOD.replace("7", '"7"')}, "allowed_user_id"),
     ({"settings": GOOD.replace("7", "true")}, "allowed_user_id"),
     ({"settings": GOOD + 'time_zone = "UTC"\n'},
-     "unknown setting time_zone. There are: allowed_user_id, models, approval_timeout_seconds, local_only, show_model, "
-     "ollama_url, timezone, tools."),
+     "unknown setting time_zone. There are: allowed_user_id, models, search_model, approval_timeout_seconds, local_only, "
+     "show_model, ollama_url, bridge_url, timezone, tools."),
     ({"settings": GOOD.replace("= 5", "= 10000000000")}, "approval_timeout_seconds"),  # more than a timer can hold
     ({"settings": GOOD.replace("claude-m", "qwen3.5:9b")},
      'models = ["qwen3.5:9b"] is not valid. Write a list like ["claude-opus-5-6"] or ["claude-opus-5-6", '
      '"ollama/qwen3.5:9b"]. A name with ollama/ in front is a model in Ollama on this computer.'),
     ({"settings": GOOD.replace("claude-m", "ollama/glm:cloud")}, "One that Ollama runs in its cloud is refused."),
+    *(({"settings": GOOD + f"search_model = {name}\n"}, 'Write the name of a Claude model, like "claude-haiku-5-5".')
+      for name in ('""', '"haiku"', '"ollama/qwen3.5:9b"', '["claude-m"]', "true")),
+    ({"settings": GOOD.replace("claude-m", "ollama/a") + 'local_only = true\nsearch_model = "claude-m"\n'},
+     "local_only is on, but these models are not on this computer: claude-m."),
+    ({"settings": GOOD.replace("claude-m", "ollama/a") + 'search_model = "claude-m"\n',
+      "secrets": "TELEGRAM_BOT_TOKEN=t\n"}, "Set ANTHROPIC_API_KEY in"),
     ({"settings": GOOD + "show_model = 0\n"}, "show_model = 0 is not valid. Write true or false."),
     ({"settings": GOOD + 'timezone = "PST"\n'},
      'timezone = "PST" is not valid. Write a name like "America/Los_Angeles".'),
@@ -153,4 +160,5 @@ def test_the_example_config_is_valid_and_names_nobody_as_the_owner(setup):
     loaded = config.load(setup(settings=(REPO / "config.example.toml").read_text()))
     assert loaded.allowed_user_id == config.NOBODY
     assert loaded.tools == {
-        "read_file": "first", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log"}
+        "read_file": "first", "write_file": "ask", "run_command": "ask", "web_search": "log", "plan": "log",
+        "read_feed": "log", "send_post": "ask"}

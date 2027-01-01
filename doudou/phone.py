@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 MESSAGE_UNITS, CAPTION_UNITS = 4096, 1024  # Bot API limits, counted here in UTF-16 units
 FILE_BYTES = 50 << 20  # the largest file that a bot may send
+INBOX_BYTES = 15 << 20  # the largest PDF or text file that Doudou downloads from the phone
+IMAGE_BYTES = 3_750_000  # 3.75 MB raw -> 5.0 MB base64, Anthropic's per-image limit on the Messages API
 PAUSES = 2, 10, 60  # seconds before each further try to send something
 # Python calls these printable, but Telegram drops the opening three and the others are blank on a screen.
 UNSEEN = re.compile("[\u030a\u0333\u033f\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufe00-\ufe0f"
@@ -91,21 +93,26 @@ def fitted(lines, room):
 
 class Phone:
     def __init__(self, token, chat, api="https://api.telegram.org"):
-        self.url, self.chat = f"{api}/bot{token}/", chat
+        self.url, self.file_url, self.chat = f"{api}/bot{token}/", f"{api}/file/bot{token}/", chat
         self.line = ThreadPoolExecutor(1)  # everything goes out in order, and nobody but `send` waits for it
 
-    def call(self, method, params, file=None, name="message.txt", timeout=30):
+    def call(self, method, params, file=None, name="message.txt", timeout=30, files=()):
         kind = "application/json"
         body = json.dumps(params).encode()
         if file is not None:
+            files = (("document", name, "text/plain; charset=utf-8", file.encode()),)
+        if files:
             line = f"--{secrets.token_hex(16)}"
             kind = f"multipart/form-data; boundary={line[2:]}"
-            fields = "".join(f'{line}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'
-                             f"{value if isinstance(value, str) else json.dumps(value)}\r\n"
-                             for key, value in params.items())
-            head = (f'{fields}{line}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
-                    "Content-Type: text/plain; charset=utf-8\r\n\r\n")
-            body = head.encode() + file.encode() + f"\r\n{line}--\r\n".encode()
+            chunks = [f'{line}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'
+                      f"{value if isinstance(value, str) else json.dumps(value)}\r\n".encode()
+                      for key, value in params.items()]
+            for field_name, filename, media_type, raw in files:
+                head = (f'{line}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+                        f"Content-Type: {media_type}\r\n\r\n").encode()
+                chunks.append(head + raw + b"\r\n")
+            chunks.append(f"{line}--\r\n".encode())
+            body = b"".join(chunks)
         request = urllib.request.Request(self.url + method, body, {"Content-Type": kind})
         for last in (False, True):
             try:
@@ -130,11 +137,65 @@ class Phone:
         return self.call("getUpdates", {"offset": offset, "timeout": wait,
                                         "allowed_updates": ["message", "callback_query"]}, timeout=wait + 20)
 
+    def download(self, file_id):
+        """Download a photo or document that the owner sent to the chat, bounded to INBOX_BYTES, with one retry on
+        transient TLS or 5xx drops."""
+        info = self.call("getFile", {"file_id": file_id})
+        path = (info.get("file_path") or "").lstrip("/")
+        if (info.get("file_size") or 0) > INBOX_BYTES:
+            raise TooLarge
+        if not path or ".." in path.split("/"):
+            raise TelegramError(0, "invalid file path")
+        file_url = self.file_url + path
+        for pause in (*PAUSES[:1], None):
+            try:
+                with urllib.request.urlopen(file_url, timeout=30) as response:
+                    raw = response.read(INBOX_BYTES + 1)
+                break
+            except urllib.error.HTTPError as error:
+                if pause is not None and (error.code == 429 or error.code >= 500):
+                    time.sleep(pause)
+                    continue
+                raise TelegramError(error.code, "file download failed") from None
+            except urllib.error.URLError as error:
+                if pause is not None:
+                    time.sleep(pause)
+                    continue
+                raise TelegramError(0, error.reason) from None
+            except Exception as error:
+                if pause is not None:
+                    time.sleep(pause)
+                    continue
+                raise TelegramError(0, type(error).__name__) from None
+        if len(raw) > INBOX_BYTES:
+            raise TooLarge
+        return raw
+
     def send(self, *args, **options):
         """Send a message and return its number, or raise if Telegram does not take it."""
         if (number := self.tell(*args, **options).result()) is None:
             raise TelegramError(0, "a card could not be sent")
         return number
+
+    def send_photos(self, images, caption=""):
+        """Send preview images ahead of a card, or raise if Telegram does not take them."""
+        def upload():
+            note = {"caption": escaped(caption), "parse_mode": "HTML"} if caption else {}
+            if len(images) == 1:
+                kind = "image/jpeg" if images[0].startswith(b"\xff\xd8\xff") else "image/png"
+                ext = "jpg" if kind == "image/jpeg" else "png"
+                return self.call("sendPhoto", {"chat_id": self.chat, **note},
+                                 files=(("photo", f"preview-1.{ext}", kind, images[0]),), timeout=60)
+            media, files = [], []
+            for index, raw in enumerate(images):
+                kind = "image/jpeg" if raw.startswith(b"\xff\xd8\xff") else "image/png"
+                ext = "jpg" if kind == "image/jpeg" else "png"
+                media.append({"type": "photo", "media": f"attach://p{index}", **(note if index == 0 else {})})
+                files.append((f"p{index}", f"preview-{index + 1}.{ext}", kind, raw))
+            return self.call("sendMediaGroup", {"chat_id": self.chat, "media": media}, files=tuple(files), timeout=60)
+
+        if self.line.submit(self._try, upload).result() is None:
+            raise TelegramError(0, "the preview images could not be sent")
 
     def _send(self, text, block="", buttons=None, short=(), quote="", answer=False):
         """Send `text`, then `block` in fixed width. If it does not fit in one message, send it all as a file. Buttons

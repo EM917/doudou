@@ -41,14 +41,30 @@ TOOLS = [
           at="The time on the owner's clock, like 2026-12-24 15:00. If it repeats, the time to begin.",
           repeat="once, daily, weekdays (Monday to Friday) or weekly.", kind="message or request.",
           text="The text of the message or the request."),
+    _tool("read_feed", "Read posts or items from an outside source through the host bridge on this computer, such as "
+          "reddit or x. Use source=\"list\" and query=\"\" to see what sources and presets the bridge offers. Leave "
+          "private details out of query. One that is longer than 120 characters waits until the "
+          "owner has tapped Approve. Addresses of up to 4 posts do not count, but a title at their end does. "
+          "In a planned request a longer one does not run.",
+          source="Which source to read, like reddit, x or list.",
+          query="What to look for there, like a subreddit, search words, one or more space-separated post URLs, or "
+          "empty for the default digest."),
+    _tool("send_post", "Prepare and send a post through the host bridge on this computer, such as xiaohongshu. When "
+          "the bridge renders card images, the owner sees those preview images on the phone ahead of the Approve card, "
+          "and nothing is posted until the owner taps Approve. /undo cannot take back a post that was sent.",
+          target="Where to post, like xiaohongshu, xiaohongshu:dark or xiaohongshu:public.",
+          title="The title of the post, or empty if the target takes none. Keep Xiaohongshu titles to 20 characters.",
+          content="The body of the post. For slide cards, separate slides with a line holding --- alone, followed by "
+          "a line holding ===caption=== and the caption and #tags below it (or plain text if one slide is enough)."),
 ]
 
 
-def tools_for(model):
+def tools_for(model, bridge=False):
     """A search goes to Anthropic, so a conversation with a local model has none. Without Docker there is no place
-    where a command could do no harm, so then there are none."""
+    where a command could do no harm, so then there are none. Feed and post tools appear only with a host bridge."""
     return [tool for tool in TOOLS if not (model.local and tool["name"] == "web_search"
-                                           or tool["name"] == "run_command" and not config.IN_DOCKER)]
+                                           or tool["name"] == "run_command" and not config.IN_DOCKER
+                                           or tool["name"] in ("read_feed", "send_post") and not bridge)]
 
 
 def problem_with(name, args, tools):

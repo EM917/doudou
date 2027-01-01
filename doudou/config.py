@@ -12,6 +12,8 @@ LEVELS = {  # what each tool may be set to, from loose to strict
     "write_file": ("ask", "off"),
     "run_command": ("ask", "off"),
     "web_search": ("log", "ask", "off"),
+    "read_feed": ("log", "ask", "off"),
+    "send_post": ("ask", "off"),
     "plan": ("log", "ask", "off"),
 }
 # For a tool that config.toml does not name. An old file must not let a new tool run without asking.
@@ -25,6 +27,7 @@ FOLDER = "/doudou/"  # where compose.yaml puts Doudou's folder in the container
 # In a container, 127.0.0.1 is the container itself, and host.docker.internal is Docker's name for the computer that it
 # runs on. Elsewhere that name can be any other computer.
 OLLAMA_URL = f"http://{'host.docker.internal' if IN_DOCKER else '127.0.0.1'}:11434"
+BRIDGE_URL = f"http://{'host.docker.internal' if IN_DOCKER else '127.0.0.1'}:11436"
 THIS_COMPUTER = re.compile(r"http://(" + (r"host\.docker\.internal" if IN_DOCKER else r"localhost|127\.0\.0\.1|\[::1\]")
                            + r")(:\d+)?/?")
 
@@ -41,9 +44,11 @@ class Config:
     approval_timeout_seconds: int
     telegram_token: str = field(repr=False)
     api_key: str = field(repr=False)  # empty when every model is local
+    search_model: str = ""  # empty: the model of the conversation looks things up too
     local_only: bool = False
     show_model: bool = True
     ollama_url: str = OLLAMA_URL
+    bridge_url: str = ""
     timezone: str = "UTC"
     tools: dict = field(default_factory=DEFAULTS.copy)
 
@@ -63,12 +68,16 @@ CHECKS = {  # for each setting, when a value is valid, and what to write in plac
         type(name) is str and MODEL.fullmatch(name) and not OLLAMA_CLOUD.fullmatch(name) for name in value),
                'a list like ["claude-opus-5-6"] or ["claude-opus-5-6", "ollama/qwen3.5:9b"]. A name with ollama/ in '
                'front is a model in Ollama on this computer. One that Ollama runs in its cloud is refused'),
+    "search_model": (lambda value: type(value) is str and MODEL.fullmatch(value) and not value.startswith(OLLAMA),
+                     'the name of a Claude model, like "claude-haiku-5-5". Others cannot search'),
     "approval_timeout_seconds": (lambda value: type(value) is int and 0 < value <= 86_400,
                                  "a number of seconds from 1 to 86400"),
     "local_only": (lambda value: type(value) is bool, "true or false"),
     "show_model": (lambda value: type(value) is bool, "true or false"),
     "ollama_url": (lambda value: type(value) is str and THIS_COMPUTER.fullmatch(value),
                    f'the address of Ollama on this computer, like "{OLLAMA_URL}"'),
+    "bridge_url": (lambda value: type(value) is str and bool(THIS_COMPUTER.fullmatch(value)),
+                   f'the address of the host bridge on this computer, like "{BRIDGE_URL}"'),
     "timezone": (lambda value: type(value) is str and value in zoneinfo.available_timezones(),
                  'a name like "America/Los_Angeles". config.example.toml says where the list is'),
     "tools": (lambda value: type(value) is dict,  # for what is in it, see problem_in
@@ -125,7 +134,8 @@ def load(path):
         if name in settings and not valid(settings[name]):
             value = json.dumps(settings[name], ensure_ascii=False, default=str)
             raise ConfigError(f"{path}: {name} = {value} is not valid. Write {right}.")
-    cloud = [name for name in settings["models"] if not name.startswith(OLLAMA)]
+    named = [*settings["models"], *([settings["search_model"]] if "search_model" in settings else [])]
+    cloud = [name for name in named if not name.startswith(OLLAMA)]
     if cloud and settings.get("local_only"):
         raise ConfigError(f"{path}: local_only is on, but these models are not on this computer: {', '.join(cloud)}.")
     settings["tools"] = DEFAULTS | tools
